@@ -1,0 +1,31 @@
+name: xiaomi-xring-o1-kernel Pure-Source & GPL-2.0 Hygiene Gate
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout UniOHOS/gki-sdk (single-source GKI verification tools)
+        uses: actions/checkout@v4
+        with:
+          repository: UniOHOS/gki-sdk
+          ref: main
+          path: .gki-sdk
+      - name: Install Device Tree Compiler (dtc)
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+      - name: Run Pure-Source DTS Compile & Public Audit Gate
+        env:
+          GKI_SDK_TOOLS: ${{ github.workspace }}/.gki-sdk/gki_porting_sdk/tools
+        run: |
+          bash scripts/verify.sh
+          bash scripts/audit-public-ready.sh --check-history

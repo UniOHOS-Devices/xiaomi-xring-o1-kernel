@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+/*
+ * overlays/hmos-usb-peripheral.dts
+ *
+ * Early USB peripheral role & Type-C initial state contract for XRING O1
+ * e1ac0000.xr_usb (/soc/xr_usb@e1890000, label &usb).
+ *
+ * Stock OS4.0.5.0 DTBO entries (including entry05_id090f0000_rev0 for dijun)
+ * omit init-state = "peripheral" in fragment@1 (target = <&usb>). When early
+ * userspace does not preload the 4 dynamic Type-C PD re-enumeration modules,
+ * xr_usb_state_init never posts event 0x48 to bring up e1ac0000.dwc3 UDC,
+ * stalling early ACM/HDC bringup and starving the 256s hardware watchdog.
+ */
+/dts-v1/;
+/plugin/;
+
+&usb {
+	init-state = "peripheral";
+	init-typec-direction = <0x00>;
+	init-usbdp-mode = <0x01>;
+	init-hpd = "hpd_plug_out";
+};

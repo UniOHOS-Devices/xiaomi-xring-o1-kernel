@@ -1,0 +1,424 @@
+{
+  "schema_version": "opt4-v32-os4-19mods-topology-v2",
+  "policy": "zero_downgrade_stock_os4_0_5_0_only",
+  "total_target_ko_files": 19,
+  "live_silicon_fixes_applied": [
+    "P1-HOTLOAD-15MODS-SH-MNAME-SHADOW fixed via isolated function variable prefixes",
+    "P1-XR_NV-NOT-PRELOADED fixed by preloading /vendor_dlkm/lib/modules/xr_nv.ko at head of Group 3",
+    "l3_devfreq governor automatically switched from performance to simple_ondemand after load"
+  ],
+  "dag_acyclic_verified": true,
+  "groups": {
+    "1": {
+      "title": "Deep Idle and Hardware Watchdog",
+      "modules": [
+        {
+          "group": 1,
+          "name": "xr_cpuidle",
+          "filename": "xr_cpuidle.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xr_cpuidle.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xr_cpuidle.ko",
+          "size_bytes": 245568,
+          "sha256": "46d600323689f390c227440d4eb02364e9bec7e5270b173ee563727e7e4b9604",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "sched-walt"
+          ],
+          "role": "XRING 4-cluster BL31 deep cpuidle"
+        },
+        {
+          "group": 1,
+          "name": "xring_sys_pm",
+          "filename": "xring_sys_pm.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xring_sys_pm.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xring_sys_pm.ko",
+          "size_bytes": 68072,
+          "sha256": "2e61c5f176fd1414beafbd29ee89f28bd4bda70ae3024ab64b751b358aa9dbb4",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "xr_timestamp",
+            "xr_pm_comm"
+          ],
+          "role": "System-level power management"
+        },
+        {
+          "group": 1,
+          "name": "dw_wdt",
+          "filename": "dw_wdt.ko",
+          "partition": "vendor_boot",
+          "stock_os4050_relpath": "vendor_boot/lib/modules/extra/xring-modules/drivers/wdt/dw_wdt.ko",
+          "device_runtime_path": "/vendor/lib/modules/extra/xring-modules/drivers/wdt/dw_wdt.ko",
+          "size_bytes": 36992,
+          "sha256": "dbb8fa97cdbe01791092c9537657fbbf441eb7e9a517f5823ca5890f54aec19a",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "xr_dfx",
+            "xr_bootup_stage1"
+          ],
+          "role": "Hardware anti-deadlock watchdog"
+        }
+      ]
+    },
+    "2": {
+      "title": "Scheduler Hardware Counters",
+      "modules": [
+        {
+          "group": 2,
+          "name": "xring_amu",
+          "filename": "xring_amu.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xring_amu.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xring_amu.ko",
+          "size_bytes": 29384,
+          "sha256": "83d98f50a51f38c6358dd5bbaefbde1ca1837c02a5a0acbfde4b382fa2ea856d",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "ARMv9 AMU instruction efficiency counters"
+        },
+        {
+          "group": 2,
+          "name": "dsu_pmu",
+          "filename": "dsu_pmu.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/dsu_pmu.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/dsu_pmu.ko",
+          "size_bytes": 29312,
+          "sha256": "380b9383b97ef191cba98eb7e0ecdbf7f747d99baebedbc489738f287ee96963",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "DSU L3 cache hit-rate PMU"
+        },
+        {
+          "group": 2,
+          "name": "os_cpu_qi",
+          "filename": "os_cpu_qi.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/os_cpu_qi.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/os_cpu_qi.ko",
+          "size_bytes": 334872,
+          "sha256": "96be773f2763beb9950a0a6c7f05e185a1df7e214d0597b37dfeb06f14766abd",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "perf-actuator",
+            "os_cpu_vip_sched"
+          ],
+          "role": "Stall/QoS hardware inspector"
+        },
+        {
+          "group": 2,
+          "name": "os_cpu_qs",
+          "filename": "os_cpu_qs.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/os_cpu_qs.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/os_cpu_qs.ko",
+          "size_bytes": 118280,
+          "sha256": "8faf5f05b0cf0175015b27a905ea685c3537945d240e8e245eca6953ab152645",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "os_cpu_qi",
+            "os_cpu_vip_sched",
+            "os_cpu_plat_common"
+          ],
+          "role": "QoS scheduler telemetry bridge"
+        }
+      ]
+    },
+    "3": {
+      "title": "XR_NV Preload, AVS, L3 (simple_ondemand), MPAM, Touch Boost and GIC Routing",
+      "modules": [
+        {
+          "group": 3,
+          "name": "xr_nv",
+          "filename": "xr_nv.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xr_nv.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xr_nv.ko",
+          "size_bytes": 50656,
+          "sha256": "734c087fb1adf08154e185325b88cc43dd4ef7ffb22e61535dc43abf719be796",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "XRING NVRAM prerequisite for xring_avs (P1-XR_NV-NOT-PRELOADED fix)"
+        },
+        {
+          "group": 3,
+          "name": "xring_avs",
+          "filename": "xring_avs.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xring_avs.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xring_avs.ko",
+          "size_bytes": 18504,
+          "sha256": "4d5cab3a58129cbcb7ffb61a68b69ffc18365fd89467fa0d4fe6e92ba906a7f6",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "dmd",
+            "xr_nv"
+          ],
+          "role": "eFuse silicon-grade adaptive voltage scaling"
+        },
+        {
+          "group": 3,
+          "name": "atf_shmem",
+          "filename": "atf_shmem.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/atf_shmem.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/atf_shmem.ko",
+          "size_bytes": 16712,
+          "sha256": "80f7b6beb7a873d548c69ac920961e28f4975d59939189120e0a6a777f955f46",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "ATF BL31 shared memory prerequisite for L3"
+        },
+        {
+          "group": 3,
+          "name": "l3_devfreq",
+          "filename": "l3_devfreq.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/l3_devfreq.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/l3_devfreq.ko",
+          "size_bytes": 29408,
+          "sha256": "1821c11245c47c828c7bf3f1b03d3479fd9ba7e2e8fdbeebba06d80641659b8b",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "xr_vote_mng",
+            "atf_shmem"
+          ],
+          "role": "L3 cache dynamic frequency scaling (auto-switched to simple_ondemand)",
+          "post_load_governor": "simple_ondemand"
+        },
+        {
+          "group": 3,
+          "name": "l3_lp_ctrl",
+          "filename": "l3_lp_ctrl.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/l3_lp_ctrl.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/l3_lp_ctrl.ko",
+          "size_bytes": 53920,
+          "sha256": "92b47dba2509fd5782cc7d8b16919de06fc81e5a9505c1b7c47689c25ad1280c",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "L3 cache low-power controller"
+        },
+        {
+          "group": 3,
+          "name": "xring_mpam",
+          "filename": "xring_mpam.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/xring_mpam.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/xring_mpam.ko",
+          "size_bytes": 116368,
+          "sha256": "89cf9d707d52983aaa988a79fc981a123e7c0cbe87a64a3020d5d5837ee67c88",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "securelib",
+            "os_cpu_qi"
+          ],
+          "role": "Foreground hardware cache partitioning wall"
+        },
+        {
+          "group": 3,
+          "name": "touch_boost",
+          "filename": "touch_boost.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/touch_boost.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/touch_boost.ko",
+          "size_bytes": 48472,
+          "sha256": "50e8d4e2dadbaadeb29a1fd33e663a32a5519adbc54d1be2cf79e7fea7a716ff",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [
+            "xr_cpuidle",
+            "sched-walt"
+          ],
+          "role": "Microsecond IRQ touch boost (12ms mild / 40ms esports)"
+        },
+        {
+          "group": 3,
+          "name": "gic_routing",
+          "filename": "gic_routing.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/gic_routing.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/gic_routing.ko",
+          "size_bytes": 38320,
+          "sha256": "0aab13656341b6733d0d3538355801ded7fce6742134d006c492e3c7f64fee59",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "GICv3 IRQ routing to efficiency cores"
+        }
+      ]
+    },
+    "4": {
+      "title": "High-Speed Network/Storage Pools and 32-bit Compat",
+      "modules": [
+        {
+          "group": 4,
+          "name": "wlan_page_pool",
+          "filename": "wlan_page_pool.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/wlan_page_pool.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/wlan_page_pool.ko",
+          "size_bytes": 33760,
+          "sha256": "288b35aaeb3c85d92ca1c4ab0e7f83006fdac5d94db11754be8a00ab54b4d54a",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "Wi-Fi 7 zero-alloc high-speed page pool"
+        },
+        {
+          "group": 4,
+          "name": "dynamic_readahead",
+          "filename": "dynamic_readahead.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/dynamic_readahead.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/dynamic_readahead.ko",
+          "size_bytes": 19584,
+          "sha256": "54c539b8202ab389e5788973572e2daac389102a014b11c9067c2bf57fc2707e",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "Foreground adaptive readahead"
+        },
+        {
+          "group": 4,
+          "name": "flowctrl_vote",
+          "filename": "flowctrl_vote.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/flowctrl_vote.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/flowctrl_vote.ko",
+          "size_bytes": 18640,
+          "sha256": "cf084d093e8d1e06119bc2b675d749c6138555bdc1ebee8c691fcccf8adbf2ff",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "SoC bus flow-control display bandwidth protection"
+        },
+        {
+          "group": 4,
+          "name": "tango32",
+          "filename": "tango32.ko",
+          "partition": "vendor_dlkm",
+          "stock_os4050_relpath": "vendor_dlkm/lib/modules/tango32.ko",
+          "device_runtime_path": "/vendor_dlkm/lib/modules/tango32.ko",
+          "size_bytes": 26192,
+          "sha256": "ccb0e87e40282779be15469e24df9f2aa2c12f96be937925fe8ba4d0def772cd",
+          "vermagic": "6.18.21-android17-5-maybe-dirty-4k SMP preempt mod_unload modversions aarch64",
+          "depends": [],
+          "role": "ARMv9 32-bit compatibility translator"
+        }
+      ]
+    }
+  },
+  "dag_edges": [
+    {
+      "from": "sched-walt",
+      "to": "xr_cpuidle"
+    },
+    {
+      "from": "xr_timestamp",
+      "to": "xring_sys_pm"
+    },
+    {
+      "from": "xr_pm_comm",
+      "to": "xring_sys_pm"
+    },
+    {
+      "from": "xr_dfx",
+      "to": "dw_wdt"
+    },
+    {
+      "from": "xr_bootup_stage1",
+      "to": "dw_wdt"
+    },
+    {
+      "from": "perf-actuator",
+      "to": "os_cpu_qi"
+    },
+    {
+      "from": "os_cpu_vip_sched",
+      "to": "os_cpu_qi"
+    },
+    {
+      "from": "os_cpu_qi",
+      "to": "os_cpu_qs"
+    },
+    {
+      "from": "os_cpu_vip_sched",
+      "to": "os_cpu_qs"
+    },
+    {
+      "from": "os_cpu_plat_common",
+      "to": "os_cpu_qs"
+    },
+    {
+      "from": "dmd",
+      "to": "xring_avs"
+    },
+    {
+      "from": "xr_nv",
+      "to": "xring_avs"
+    },
+    {
+      "from": "xr_vote_mng",
+      "to": "l3_devfreq"
+    },
+    {
+      "from": "atf_shmem",
+      "to": "l3_devfreq"
+    },
+    {
+      "from": "securelib",
+      "to": "xring_mpam"
+    },
+    {
+      "from": "os_cpu_qi",
+      "to": "xring_mpam"
+    },
+    {
+      "from": "xr_cpuidle",
+      "to": "touch_boost"
+    },
+    {
+      "from": "sched-walt",
+      "to": "touch_boost"
+    }
+  ],
+  "load_order": [
+    "xr_cpuidle",
+    "xring_sys_pm",
+    "dw_wdt",
+    "xring_amu",
+    "dsu_pmu",
+    "os_cpu_qi",
+    "os_cpu_qs",
+    "xr_nv",
+    "xring_avs",
+    "atf_shmem",
+    "l3_devfreq",
+    "l3_lp_ctrl",
+    "xring_mpam",
+    "touch_boost",
+    "gic_routing",
+    "wlan_page_pool",
+    "dynamic_readahead",
+    "flowctrl_vote",
+    "tango32"
+  ],
+  "rollback_order": [
+    "tango32",
+    "flowctrl_vote",
+    "dynamic_readahead",
+    "wlan_page_pool",
+    "gic_routing",
+    "touch_boost",
+    "xring_mpam",
+    "l3_lp_ctrl",
+    "l3_devfreq",
+    "atf_shmem",
+    "xring_avs",
+    "xr_nv",
+    "os_cpu_qs",
+    "os_cpu_qi",
+    "dsu_pmu",
+    "xring_amu",
+    "dw_wdt",
+    "xring_sys_pm",
+    "xr_cpuidle"
+  ]
+}

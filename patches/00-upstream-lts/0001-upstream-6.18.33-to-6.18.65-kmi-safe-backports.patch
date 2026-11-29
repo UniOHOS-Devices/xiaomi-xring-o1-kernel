@@ -1,0 +1,3455 @@
+diff --git a/block/bdev.c b/block/bdev.c
+index ded2f37..dda4aeb 100644
+--- a/block/bdev.c
++++ b/block/bdev.c
+@@ -1290,6 +1290,15 @@ void sync_bdevs(bool wait)
+ 		old_inode = inode;
+ 		bdev = I_BDEV(inode);
+ 
++		/*
++		 * The inode does not keep the gendisk of a partition alive, the
++		 * device does.
++		 */
++		if (!kobject_get_unless_zero(&bdev->bd_device.kobj)) {
++			spin_lock(&blockdev_superblock->s_inode_list_lock);
++			continue;
++		}
++
+ 		mutex_lock(&bdev->bd_disk->open_mutex);
+ 		if (!atomic_read(&bdev->bd_openers)) {
+ 			; /* skip */
+@@ -1305,6 +1314,7 @@ void sync_bdevs(bool wait)
+ 			filemap_fdatawrite(inode->i_mapping);
+ 		}
+ 		mutex_unlock(&bdev->bd_disk->open_mutex);
++		put_device(&bdev->bd_device);
+ 
+ 		spin_lock(&blockdev_superblock->s_inode_list_lock);
+ 	}
+diff --git a/block/bfq-iosched.c b/block/bfq-iosched.c
+index 2a1a6ee..f2a446d 100644
+--- a/block/bfq-iosched.c
++++ b/block/bfq-iosched.c
+@@ -7289,8 +7289,8 @@ static int bfq_init_queue(struct request_queue *q, struct elevator_queue *eq)
+ 	bfqd->num_groups_with_pending_reqs = 0;
+ #endif
+ 
+-	INIT_LIST_HEAD(&bfqd->active_list[0]);
+-	INIT_LIST_HEAD(&bfqd->active_list[1]);
++	for (i = 0; i < bfqd->num_actuators; i++)
++		INIT_LIST_HEAD(&bfqd->active_list[i]);
+ 	INIT_LIST_HEAD(&bfqd->idle_list);
+ 	INIT_HLIST_HEAD(&bfqd->burst_list);
+ 
+diff --git a/block/blk-cgroup.c b/block/blk-cgroup.c
+index 9a8d047..72d764a 100644
+--- a/block/blk-cgroup.c
++++ b/block/blk-cgroup.c
+@@ -1164,11 +1164,11 @@ static void blkcg_fill_root_iostats(void)
+ 				cpu_dkstats->ios[STAT_DISCARD];
+ 			// convert sectors to bytes
+ 			tmp.bytes[BLKG_IOSTAT_READ] +=
+-				cpu_dkstats->sectors[STAT_READ] << 9;
++				(u64)cpu_dkstats->sectors[STAT_READ] << 9;
+ 			tmp.bytes[BLKG_IOSTAT_WRITE] +=
+-				cpu_dkstats->sectors[STAT_WRITE] << 9;
++				(u64)cpu_dkstats->sectors[STAT_WRITE] << 9;
+ 			tmp.bytes[BLKG_IOSTAT_DISCARD] +=
+-				cpu_dkstats->sectors[STAT_DISCARD] << 9;
++				(u64)cpu_dkstats->sectors[STAT_DISCARD] << 9;
+ 		}
+ 
+ 		flags = u64_stats_update_begin_irqsave(&blkg->iostat.sync);
+diff --git a/block/blk-flush.c b/block/blk-flush.c
+index 43d6152..bffdf3f 100644
+--- a/block/blk-flush.c
++++ b/block/blk-flush.c
+@@ -211,7 +211,13 @@ static enum rq_end_io_ret flush_end_io(struct request *flush_rq,
+ 	spin_lock_irqsave(&fq->mq_flush_lock, flags);
+ 
+ 	if (!req_ref_put_and_test(flush_rq)) {
+-		fq->rq_status = error;
++		/*
++		 * Remember the status of the flush for whoever drops the last
++		 * reference. blk_mq_put_rq_ref() gets here with BLK_STS_OK and
++		 * must not wipe it out.
++		 */
++		if (error != BLK_STS_OK)
++			fq->rq_status = error;
+ 		spin_unlock_irqrestore(&fq->mq_flush_lock, flags);
+ 		return RQ_END_IO_NONE;
+ 	}
+diff --git a/block/blk-iocost.c b/block/blk-iocost.c
+index 5bfd703..370bdbe 100644
+--- a/block/blk-iocost.c
++++ b/block/blk-iocost.c
+@@ -727,26 +727,6 @@ static void iocg_commit_bio(struct ioc_gq *iocg, struct bio *bio,
+ 	put_cpu_ptr(gcs);
+ }
+ 
+-static void iocg_lock(struct ioc_gq *iocg, bool lock_ioc, unsigned long *flags)
+-{
+-	if (lock_ioc) {
+-		spin_lock_irqsave(&iocg->ioc->lock, *flags);
+-		spin_lock(&iocg->waitq.lock);
+-	} else {
+-		spin_lock_irqsave(&iocg->waitq.lock, *flags);
+-	}
+-}
+-
+-static void iocg_unlock(struct ioc_gq *iocg, bool unlock_ioc, unsigned long *flags)
+-{
+-	if (unlock_ioc) {
+-		spin_unlock(&iocg->waitq.lock);
+-		spin_unlock_irqrestore(&iocg->ioc->lock, *flags);
+-	} else {
+-		spin_unlock_irqrestore(&iocg->waitq.lock, *flags);
+-	}
+-}
+-
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/iocost.h>
+ 
+@@ -1589,9 +1569,17 @@ static enum hrtimer_restart iocg_waitq_timer_fn(struct hrtimer *timer)
+ 
+ 	ioc_now(iocg->ioc, &now);
+ 
+-	iocg_lock(iocg, pay_debt, &flags);
+-	iocg_kick_waitq(iocg, pay_debt, &now);
+-	iocg_unlock(iocg, pay_debt, &flags);
++	if (pay_debt) {
++		spin_lock_irqsave(&iocg->ioc->lock, flags);
++		spin_lock(&iocg->waitq.lock);
++		iocg_kick_waitq(iocg, pay_debt, &now);
++		spin_unlock(&iocg->waitq.lock);
++		spin_unlock_irqrestore(&iocg->ioc->lock, flags);
++	} else {
++		spin_lock_irqsave(&iocg->waitq.lock, flags);
++		iocg_kick_waitq(iocg, pay_debt, &now);
++		spin_unlock_irqrestore(&iocg->waitq.lock, flags);
++	}
+ 
+ 	return HRTIMER_NORESTART;
+ }
+@@ -2546,6 +2534,7 @@ static void calc_vtime_cost_builtin(struct bio *bio, struct ioc_gq *iocg,
+ 		coef_randio	= ioc->params.lcoefs[LCOEF_RRANDIO];
+ 		coef_page	= ioc->params.lcoefs[LCOEF_RPAGE];
+ 		break;
++	case REQ_OP_ZONE_APPEND:
+ 	case REQ_OP_WRITE:
+ 		coef_seqio	= ioc->params.lcoefs[LCOEF_WSEQIO];
+ 		coef_randio	= ioc->params.lcoefs[LCOEF_WRANDIO];
+@@ -2589,6 +2578,7 @@ static void calc_size_vtime_cost_builtin(struct request *rq, struct ioc *ioc,
+ 	case REQ_OP_READ:
+ 		*costp = pages * ioc->params.lcoefs[LCOEF_RPAGE];
+ 		break;
++	case REQ_OP_ZONE_APPEND:
+ 	case REQ_OP_WRITE:
+ 		*costp = pages * ioc->params.lcoefs[LCOEF_WPAGE];
+ 		break;
+@@ -2605,6 +2595,88 @@ static u64 calc_size_vtime_cost(struct request *rq, struct ioc *ioc)
+ 	return cost;
+ }
+ 
++enum over_budget_action {
++	action_retry,
++	action_commit,
++	action_wait,
++	action_return,
++};
++
++static enum over_budget_action
++iocg_handle_over_budget(struct rq_qos *rqos, struct ioc_gq *iocg,
++			struct bio *bio, struct ioc_now *now,
++			struct iocg_wait *wait, bool use_debt, bool ioc_locked,
++			u64 abs_cost, u64 cost)
++{
++	lockdep_assert_held(&iocg->waitq.lock);
++
++	/*
++	 * @iocg must stay activated for debt and waitq handling. Deactivation
++	 * is synchronized against both ioc->lock and waitq.lock and we won't
++	 * get deactivated as long as we're waiting or have debt, so we're good
++	 * if we're activated here. In the unlikely cases that we aren't, just
++	 * issue the IO.
++	 */
++	if (unlikely(list_empty(&iocg->active_list)))
++		return action_commit;
++
++	/*
++	 * We're over budget. If @bio has to be issued regardless, remember
++	 * the abs_cost instead of advancing vtime. iocg_kick_waitq() will pay
++	 * off the debt before waking more IOs.
++	 *
++	 * This way, the debt is continuously paid off each period with the
++	 * actual budget available to the cgroup. If we just wound vtime, we
++	 * would incorrectly use the current hw_inuse for the entire amount
++	 * which, for example, can lead to the cgroup staying blocked for a
++	 * long time even with substantially raised hw_inuse.
++	 *
++	 * An iocg with vdebt should stay online so that the timer can keep
++	 * deducting its vdebt and [de]activate use_delay mechanism
++	 * accordingly. We don't want to race against the timer trying to
++	 * clear them and leave @iocg inactive w/ dangling use_delay heavily
++	 * penalizing the cgroup and its descendants.
++	 */
++	if (use_debt) {
++		iocg_incur_debt(iocg, abs_cost, now);
++		if (iocg_kick_delay(iocg, now))
++			blkcg_schedule_throttle(rqos->disk,
++						(bio->bi_opf & REQ_SWAP) ==
++							REQ_SWAP);
++		return action_return;
++	}
++
++	/* guarantee that iocgs w/ waiters have maximum inuse */
++	if (!iocg->abs_vdebt && iocg->inuse != iocg->active) {
++		if (!ioc_locked)
++			return action_retry;
++		lockdep_assert_held(&iocg->ioc->lock);
++		propagate_weights(iocg, iocg->active, iocg->active, true, now);
++	}
++
++	/*
++	 * Append self to the waitq and schedule the wakeup timer if we're
++	 * the first waiter.  The timer duration is calculated based on the
++	 * current vrate.  vtime and hweight changes can make it too short
++	 * or too long.  Each wait entry records the absolute cost it's
++	 * waiting for to allow re-evaluation using a custom wait entry.
++	 *
++	 * If too short, the timer simply reschedules itself.  If too long,
++	 * the period timer will notice and trigger wakeups.
++	 *
++	 * All waiters are on iocg->waitq and the wait states are
++	 * synchronized using waitq.lock.
++	 */
++	init_wait_func(&wait->wait, iocg_wake_fn);
++	wait->bio = bio;
++	wait->abs_cost = abs_cost;
++	wait->committed = false; /* will be set true by waker */
++
++	__add_wait_queue_entry_tail(&iocg->waitq, &wait->wait);
++	iocg_kick_waitq(iocg, ioc_locked, now);
++	return action_wait;
++}
++
+ static void ioc_rqos_throttle(struct rq_qos *rqos, struct bio *bio)
+ {
+ 	struct blkcg_gq *blkg = bio->bi_blkg;
+@@ -2614,6 +2686,7 @@ static void ioc_rqos_throttle(struct rq_qos *rqos, struct bio *bio)
+ 	struct iocg_wait wait;
+ 	u64 abs_cost, cost, vtime;
+ 	bool use_debt, ioc_locked;
++	enum over_budget_action action;
+ 	unsigned long flags;
+ 
+ 	/* bypass IOs if disabled, still initializing, or for root cgroup */
+@@ -2653,81 +2726,34 @@ static void ioc_rqos_throttle(struct rq_qos *rqos, struct bio *bio)
+ 	use_debt = bio_issue_as_root_blkg(bio) || fatal_signal_pending(current);
+ 	ioc_locked = use_debt || READ_ONCE(iocg->abs_vdebt);
+ retry_lock:
+-	iocg_lock(iocg, ioc_locked, &flags);
+-
+-	/*
+-	 * @iocg must stay activated for debt and waitq handling. Deactivation
+-	 * is synchronized against both ioc->lock and waitq.lock and we won't
+-	 * get deactivated as long as we're waiting or has debt, so we're good
+-	 * if we're activated here. In the unlikely cases that we aren't, just
+-	 * issue the IO.
+-	 */
+-	if (unlikely(list_empty(&iocg->active_list))) {
+-		iocg_unlock(iocg, ioc_locked, &flags);
++	if (ioc_locked) {
++		spin_lock_irqsave(&iocg->ioc->lock, flags);
++		spin_lock(&iocg->waitq.lock);
++		action = iocg_handle_over_budget(rqos, iocg, bio, &now, &wait,
++						 use_debt, ioc_locked, abs_cost,
++						 cost);
++		spin_unlock(&iocg->waitq.lock);
++		spin_unlock_irqrestore(&iocg->ioc->lock, flags);
++	} else {
++		spin_lock_irqsave(&iocg->waitq.lock, flags);
++		action = iocg_handle_over_budget(rqos, iocg, bio, &now, &wait,
++						 use_debt, ioc_locked, abs_cost,
++						 cost);
++		spin_unlock_irqrestore(&iocg->waitq.lock, flags);
++	}
++	switch (action) {
++	case action_retry:
++		ioc_locked = true;
++		goto retry_lock;
++	case action_commit:
+ 		iocg_commit_bio(iocg, bio, abs_cost, cost);
+ 		return;
+-	}
+-
+-	/*
+-	 * We're over budget. If @bio has to be issued regardless, remember
+-	 * the abs_cost instead of advancing vtime. iocg_kick_waitq() will pay
+-	 * off the debt before waking more IOs.
+-	 *
+-	 * This way, the debt is continuously paid off each period with the
+-	 * actual budget available to the cgroup. If we just wound vtime, we
+-	 * would incorrectly use the current hw_inuse for the entire amount
+-	 * which, for example, can lead to the cgroup staying blocked for a
+-	 * long time even with substantially raised hw_inuse.
+-	 *
+-	 * An iocg with vdebt should stay online so that the timer can keep
+-	 * deducting its vdebt and [de]activate use_delay mechanism
+-	 * accordingly. We don't want to race against the timer trying to
+-	 * clear them and leave @iocg inactive w/ dangling use_delay heavily
+-	 * penalizing the cgroup and its descendants.
+-	 */
+-	if (use_debt) {
+-		iocg_incur_debt(iocg, abs_cost, &now);
+-		if (iocg_kick_delay(iocg, &now))
+-			blkcg_schedule_throttle(rqos->disk,
+-					(bio->bi_opf & REQ_SWAP) == REQ_SWAP);
+-		iocg_unlock(iocg, ioc_locked, &flags);
++	case action_return:
+ 		return;
++	case action_wait:
++		break;
+ 	}
+ 
+-	/* guarantee that iocgs w/ waiters have maximum inuse */
+-	if (!iocg->abs_vdebt && iocg->inuse != iocg->active) {
+-		if (!ioc_locked) {
+-			iocg_unlock(iocg, false, &flags);
+-			ioc_locked = true;
+-			goto retry_lock;
+-		}
+-		propagate_weights(iocg, iocg->active, iocg->active, true,
+-				  &now);
+-	}
+-
+-	/*
+-	 * Append self to the waitq and schedule the wakeup timer if we're
+-	 * the first waiter.  The timer duration is calculated based on the
+-	 * current vrate.  vtime and hweight changes can make it too short
+-	 * or too long.  Each wait entry records the absolute cost it's
+-	 * waiting for to allow re-evaluation using a custom wait entry.
+-	 *
+-	 * If too short, the timer simply reschedules itself.  If too long,
+-	 * the period timer will notice and trigger wakeups.
+-	 *
+-	 * All waiters are on iocg->waitq and the wait states are
+-	 * synchronized using waitq.lock.
+-	 */
+-	init_wait_func(&wait.wait, iocg_wake_fn);
+-	wait.bio = bio;
+-	wait.abs_cost = abs_cost;
+-	wait.committed = false;	/* will be set true by waker */
+-
+-	__add_wait_queue_entry_tail(&iocg->waitq, &wait.wait);
+-	iocg_kick_waitq(iocg, ioc_locked, &now);
+-
+-	iocg_unlock(iocg, ioc_locked, &flags);
+-
+ 	while (true) {
+ 		set_current_state(TASK_UNINTERRUPTIBLE);
+ 		if (wait.committed)
+@@ -2821,6 +2847,7 @@ static void ioc_rqos_done(struct rq_qos *rqos, struct request *rq)
+ 		pidx = QOS_RLAT;
+ 		rw = READ;
+ 		break;
++	case REQ_OP_ZONE_APPEND:
+ 	case REQ_OP_WRITE:
+ 		pidx = QOS_WLAT;
+ 		rw = WRITE;
+diff --git a/block/blk-iolatency.c b/block/blk-iolatency.c
+index 45bd18f..bbe8d0b 100644
+--- a/block/blk-iolatency.c
++++ b/block/blk-iolatency.c
+@@ -637,8 +637,9 @@ static void blkcg_iolatency_exit(struct rq_qos *rqos)
+ 	struct blk_iolatency *blkiolat = BLKIOLATENCY(rqos);
+ 
+ 	timer_shutdown_sync(&blkiolat->timer);
+-	flush_work(&blkiolat->enable_work);
+ 	blkcg_deactivate_policy(rqos->disk, &blkcg_policy_iolatency);
++	/* iolatency_pd_offline() schedules it for the last group with a target */
++	flush_work(&blkiolat->enable_work);
+ 	kfree(blkiolat);
+ }
+ 
+diff --git a/block/blk-map.c b/block/blk-map.c
+index 60faf03..ff66a66 100644
+--- a/block/blk-map.c
++++ b/block/blk-map.c
+@@ -218,6 +218,7 @@ static int bio_copy_user_iov(struct request *rq, struct rq_map_data *map_data,
+ 		ret = bio_copy_from_iter(bio, &iter2);
+ 		if (ret)
+ 			goto cleanup;
++		iov_iter_advance(iter, bio->bi_iter.bi_size);
+ 	} else {
+ 		if (bmd->is_our_pages)
+ 			zero_fill_bio(bio);
+diff --git a/block/blk-mq-tag.c b/block/blk-mq-tag.c
+index f20a1f7..f9e0431 100644
+--- a/block/blk-mq-tag.c
++++ b/block/blk-mq-tag.c
+@@ -601,17 +601,17 @@ static void blk_mq_free_tags_callback(struct rcu_head *head)
+ 		kmemleak_free(page_address(page));
+ 		__free_pages(page, page->private);
+ 	}
++	/* An iterator may walk the bitmaps for as long as it may see the tags */
++	sbitmap_queue_free(&tags->bitmap_tags);
++	sbitmap_queue_free(&tags->breserved_tags);
+ 	kfree(tags);
+ }
+ 
+ void blk_mq_free_tags(struct blk_mq_tag_set *set, struct blk_mq_tags *tags)
+ {
+-	sbitmap_queue_free(&tags->bitmap_tags);
+-	sbitmap_queue_free(&tags->breserved_tags);
+-
+ 	/* if tags pages is not allocated yet, free tags directly */
+ 	if (list_empty(&tags->page_list)) {
+-		kfree(tags);
++		blk_mq_free_tags_callback(&tags->rcu_head);
+ 		return;
+ 	}
+ 
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 864d118..f43635a 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -339,12 +339,15 @@ void blk_mq_quiesce_tagset(struct blk_mq_tag_set *set)
+ {
+ 	struct request_queue *q;
+ 
++	spin_lock(&set->quiesce_lock);
++	set->quiesce_depth++;
+ 	rcu_read_lock();
+ 	list_for_each_entry_rcu(q, &set->tag_list, tag_set_list) {
+ 		if (!blk_queue_skip_tagset_quiesce(q))
+ 			blk_mq_quiesce_queue_nowait(q);
+ 	}
+ 	rcu_read_unlock();
++	spin_unlock(&set->quiesce_lock);
+ 
+ 	blk_mq_wait_quiesce_done(set);
+ }
+@@ -354,12 +357,16 @@ void blk_mq_unquiesce_tagset(struct blk_mq_tag_set *set)
+ {
+ 	struct request_queue *q;
+ 
++	spin_lock(&set->quiesce_lock);
++	if (set->quiesce_depth)
++		set->quiesce_depth--;
+ 	rcu_read_lock();
+ 	list_for_each_entry_rcu(q, &set->tag_list, tag_set_list) {
+ 		if (!blk_queue_skip_tagset_quiesce(q))
+ 			blk_mq_unquiesce_queue(q);
+ 	}
+ 	rcu_read_unlock();
++	spin_unlock(&set->quiesce_lock);
+ }
+ EXPORT_SYMBOL_GPL(blk_mq_unquiesce_tagset);
+ 
+@@ -1687,7 +1694,7 @@ EXPORT_SYMBOL_GPL(blk_mq_queue_inflight);
+ 
+ static void blk_mq_rq_timed_out(struct request *req)
+ {
+-	req->rq_flags |= RQF_TIMED_OUT;
++	blk_rq_change_timed_out(req, true);
+ 	if (req->q->mq_ops->timeout) {
+ 		enum blk_eh_timer_return ret;
+ 
+@@ -1758,8 +1765,10 @@ static bool blk_mq_handle_expired(struct request *rq, void *priv)
+ {
+ 	struct blk_expired_data *expired = priv;
+ 
+-	if (blk_mq_req_expired(rq, expired))
++	if (blk_mq_req_expired(rq, expired)) {
+ 		blk_mq_rq_timed_out(rq);
++		blk_mq_req_expired(rq, expired);
++	}
+ 	return true;
+ }
+ 
+@@ -4418,7 +4427,8 @@ static void blk_mq_del_queue_tag_set(struct request_queue *q)
+ {
+ 	struct blk_mq_tag_set *set = q->tag_set;
+ 
+-	mutex_lock(&set->tag_list_lock);
++	lockdep_assert_held(&set->tag_list_lock);
++
+ 	list_del_rcu(&q->tag_set_list);
+ 	if (list_is_singular(&set->tag_list)) {
+ 		/* just transitioned to unshared */
+@@ -4426,7 +4436,6 @@ static void blk_mq_del_queue_tag_set(struct request_queue *q)
+ 		/* update existing queue */
+ 		blk_mq_update_tag_set_shared(set, false);
+ 	}
+-	mutex_unlock(&set->tag_list_lock);
+ }
+ 
+ static void blk_mq_add_queue_tag_set(struct blk_mq_tag_set *set,
+@@ -4445,7 +4454,15 @@ static void blk_mq_add_queue_tag_set(struct blk_mq_tag_set *set,
+ 	}
+ 	if (set->flags & BLK_MQ_F_TAG_QUEUE_SHARED)
+ 		queue_set_hctx_shared(q, true);
++
++	spin_lock(&set->quiesce_lock);
+ 	list_add_tail_rcu(&q->tag_set_list, &set->tag_list);
++	if (!blk_queue_skip_tagset_quiesce(q)) {
++		unsigned int qi;
++		for (qi = 0; qi < set->quiesce_depth; qi++)
++			blk_mq_quiesce_queue_nowait(q);
++	}
++	spin_unlock(&set->quiesce_lock);
+ 
+ 	mutex_unlock(&set->tag_list_lock);
+ }
+@@ -4748,10 +4765,16 @@ void blk_mq_exit_queue(struct request_queue *q)
+ {
+ 	struct blk_mq_tag_set *set = q->tag_set;
+ 
++	/*
++	 * As long as the queue is on set->tag_list, its hctxs belong to
++	 * blk_mq_update_nr_hw_queues() as well, which exits and replaces them.
++	 */
++	mutex_lock(&set->tag_list_lock);
+ 	/* Checks hctx->flags & BLK_MQ_F_TAG_QUEUE_SHARED. */
+ 	blk_mq_exit_hw_queues(q, set, set->nr_hw_queues);
+ 	/* May clear BLK_MQ_F_TAG_QUEUE_SHARED in hctx->flags. */
+ 	blk_mq_del_queue_tag_set(q);
++	mutex_unlock(&set->tag_list_lock);
+ }
+ 
+ static int __blk_mq_alloc_rq_maps(struct blk_mq_tag_set *set)
+@@ -4988,6 +5011,8 @@ int blk_mq_alloc_tag_set(struct blk_mq_tag_set *set)
+ 
+ 	mutex_init(&set->tag_list_lock);
+ 	INIT_LIST_HEAD(&set->tag_list);
++	spin_lock_init(&set->quiesce_lock);
++	set->quiesce_depth = 0;
+ 
+ 	return 0;
+ 
+@@ -5245,6 +5270,8 @@ static void __blk_mq_update_nr_hw_queues(struct blk_mq_tag_set *set,
+ 			goto fallback;
+ 		}
+ 		blk_mq_map_swqueue(q);
++		if (set->flags & BLK_MQ_F_TAG_QUEUE_SHARED)
++			queue_set_hctx_shared(q, true);
+ 	}
+ switch_back:
+ 	/* The blk_mq_elv_switch_back unfreezes queue for us. */
+diff --git a/block/blk-throttle.c b/block/blk-throttle.c
+index c19d052..1d454bc 100644
+--- a/block/blk-throttle.c
++++ b/block/blk-throttle.c
+@@ -1389,7 +1389,8 @@ static ssize_t tg_set_conf(struct kernfs_open_file *of,
+ 	if (is_u64)
+ 		*(u64 *)((void *)tg + of_cft(of)->private) = v;
+ 	else
+-		*(unsigned int *)((void *)tg + of_cft(of)->private) = v;
++		*(unsigned int *)((void *)tg + of_cft(of)->private) =
++			min_t(u64, v, UINT_MAX);
+ 
+ 	tg_conf_updated(tg, false);
+ 	ret = 0;
+@@ -1666,7 +1667,26 @@ static void tg_flush_bios(struct throtl_grp *tg)
+ 
+ static void throtl_pd_offline(struct blkg_policy_data *pd)
+ {
+-	tg_flush_bios(pd_to_tg(pd));
++	struct throtl_grp *tg = pd_to_tg(pd);
++	struct throtl_grp *parent = blkg_to_tg(tg_to_blkg(tg)->parent);
++
++	tg_flush_bios(tg);
++
++	/* the recursive files of the ancestors go on counting what it did */
++	if (parent) {
++		blkg_rwstat_add_aux(&parent->stat_bytes, &tg->stat_bytes);
++		blkg_rwstat_add_aux(&parent->stat_ios, &tg->stat_ios);
++		blkg_rwstat_reset(&tg->stat_bytes);
++		blkg_rwstat_reset(&tg->stat_ios);
++	}
++}
++
++static void throtl_pd_reset_stats(struct blkg_policy_data *pd)
++{
++	struct throtl_grp *tg = pd_to_tg(pd);
++
++	blkg_rwstat_reset(&tg->stat_bytes);
++	blkg_rwstat_reset(&tg->stat_ios);
+ }
+ 
+ struct blkcg_policy blkcg_policy_throtl = {
+@@ -1678,6 +1698,7 @@ struct blkcg_policy blkcg_policy_throtl = {
+ 	.pd_online_fn		= throtl_pd_online,
+ 	.pd_offline_fn		= throtl_pd_offline,
+ 	.pd_free_fn		= throtl_pd_free,
++	.pd_reset_stats_fn	= throtl_pd_reset_stats,
+ };
+ 
+ void blk_throtl_cancel_bios(struct gendisk *disk)
+diff --git a/block/blk-timeout.c b/block/blk-timeout.c
+index 1b8de04..0590720 100644
+--- a/block/blk-timeout.c
++++ b/block/blk-timeout.c
+@@ -137,7 +137,8 @@ void blk_add_timer(struct request *req)
+ 	if (!req->timeout)
+ 		req->timeout = q->rq_timeout;
+ 
+-	req->rq_flags &= ~RQF_TIMED_OUT;
++	if (req->rq_flags & RQF_TIMED_OUT)
++		blk_rq_change_timed_out(req, false);
+ 
+ 	expiry = jiffies + req->timeout;
+ 	WRITE_ONCE(req->deadline, expiry);
+diff --git a/block/blk-zoned.c b/block/blk-zoned.c
+index 623fcc0..3349eb1 100644
+--- a/block/blk-zoned.c
++++ b/block/blk-zoned.c
+@@ -164,7 +164,6 @@ int blkdev_report_zones(struct block_device *bdev, sector_t sector,
+ 			unsigned int nr_zones, report_zones_cb cb, void *data)
+ {
+ 	struct gendisk *disk = bdev->bd_disk;
+-	sector_t capacity = get_capacity(disk);
+ 	struct disk_report_zones_cb_args args = {
+ 		.disk = disk,
+ 		.user_cb = cb,
+@@ -174,7 +173,7 @@ int blkdev_report_zones(struct block_device *bdev, sector_t sector,
+ 	if (!bdev_is_zoned(bdev) || WARN_ON_ONCE(!disk->fops->report_zones))
+ 		return -EOPNOTSUPP;
+ 
+-	if (!nr_zones || sector >= capacity)
++	if (!nr_zones || sector >= get_capacity(disk))
+ 		return 0;
+ 
+ 	return disk->fops->report_zones(disk, sector, nr_zones,
+diff --git a/block/blk.h b/block/blk.h
+index 59bd91a..df1d301 100644
+--- a/block/blk.h
++++ b/block/blk.h
+@@ -331,6 +331,15 @@ static inline void bio_integrity_free(struct bio *bio)
+ unsigned long blk_rq_timeout(unsigned long timeout);
+ void blk_add_timer(struct request *req);
+ 
++static inline void blk_rq_change_timed_out(struct request *rq, bool set)
++{
++	req_flags_t old = READ_ONCE(rq->rq_flags), new;
++
++	do {
++		new = set ? old | RQF_TIMED_OUT : old & ~RQF_TIMED_OUT;
++	} while (!try_cmpxchg(&rq->rq_flags, &old, new));
++}
++
+ enum bio_merge_status {
+ 	BIO_MERGE_OK,
+ 	BIO_MERGE_NONE,
+diff --git a/block/partitions/mac.c b/block/partitions/mac.c
+index b02530d..f3bd95e 100644
+--- a/block/partitions/mac.c
++++ b/block/partitions/mac.c
+@@ -97,8 +97,8 @@ int mac_partition(struct parsed_partitions *state)
+ 		if (be16_to_cpu(part->signature) != MAC_PARTITION_MAGIC)
+ 			break;
+ 		put_partition(state, slot,
+-			be32_to_cpu(part->start_block) * (secsize/512),
+-			be32_to_cpu(part->block_count) * (secsize/512));
++			(sector_t)be32_to_cpu(part->start_block) * (secsize/512),
++			(sector_t)be32_to_cpu(part->block_count) * (secsize/512));
+ 
+ 		if (!strncasecmp(part->type, "Linux_RAID", 10))
+ 			state->parts[slot].flags = ADDPART_FLAG_RAID;
+diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
+index bff58e9..0c0c5f4 100644
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -2628,7 +2628,7 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
+ 	if (!page)
+ 		return -ENOMEM;
+ 
+-	ret = zram_read_page(zram, page, index, bio);
++	ret = zram_read_page(zram, page, index, NULL);
+ 	if (!ret) {
+ 		memcpy_from_bvec(page_address(page) + offset, bvec);
+ 		ret = zram_write_page(zram, page, index);
+diff --git a/drivers/media/usb/uvc/uvc_video.c b/drivers/media/usb/uvc/uvc_video.c
+index 9a2e6c0..9128de7 100644
+--- a/drivers/media/usb/uvc/uvc_video.c
++++ b/drivers/media/usb/uvc/uvc_video.c
+@@ -1194,6 +1194,53 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
+ 	header_len = data[0];
+ 	fid = data[1] & UVC_STREAM_FID;
+ 
++	/*
++	 * Mark the buffer as done if we're at the beginning of a new frame.
++	 * End of frame detection is better implemented by checking the EOF
++	 * bit (FID bit toggling is delayed by one frame compared to the EOF
++	 * bit), but some devices don't set the bit at end of frame (and the
++	 * last payload can be lost anyway). We thus must check if the FID has
++	 * been toggled.
++	 *
++	 * stream->last_fid is initialized to -1, and buf->bytesused to 0,
++	 * so the first isochronous frame will never trigger an end of frame
++	 * detection.
++	 *
++	 * Empty buffers (bytesused == 0) don't trigger end of frame detection
++	 * as it doesn't make sense to return an empty buffer. This also
++	 * avoids detecting end of frame conditions at FID toggling if the
++	 * previous payload had the EOF bit set.
++	 */
++	if (fid != stream->last_fid && buf && buf->bytesused != 0) {
++		uvc_dbg(stream->dev, FRAME,
++			"Frame complete (FID bit toggled)\n");
++		buf->state = UVC_BUF_STATE_READY;
++
++		return -EAGAIN;
++	}
++
++	/*
++	 * Some cameras, when running two parallel streams (one MJPEG alongside
++	 * another non-MJPEG stream), are known to lose the EOF packet for a frame.
++	 * We can detect the end of a frame by checking for a new SOI marker, as
++	 * the SOI always lies on the packet boundary between two frames for
++	 * these devices.
++	 */
++	if (stream->dev->quirks & UVC_QUIRK_MJPEG_NO_EOF &&
++	    (stream->cur_format->fcc == V4L2_PIX_FMT_MJPEG ||
++	     stream->cur_format->fcc == V4L2_PIX_FMT_JPEG) &&
++	    buf && buf->bytesused != 0) {
++		const u8 *packet = data + header_len;
++
++		if (len >= header_len + 2 &&
++		    packet[0] == 0xff && packet[1] == JPEG_MARKER_SOI) {
++			buf->state = UVC_BUF_STATE_READY;
++			buf->error = 1;
++			stream->last_fid ^= UVC_STREAM_FID;
++			return -EAGAIN;
++		}
++	}
++
+ 	/*
+ 	 * Increase the sequence number regardless of any buffer states, so
+ 	 * that discontinuous sequence numbers always indicate lost frames.
+@@ -1202,6 +1249,19 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
+ 		stream->sequence++;
+ 		if (stream->sequence)
+ 			uvc_video_stats_update(stream);
++
++		/*
++		 * On a FID flip initialize sequence number and timestamp.
++		 *
++		 * The driver already takes care of injecting FID flips for
++		 * UVC_QUIRK_STREAM_NO_FID and UVC_QUIRK_MJPEG_NO_EOF.
++		 */
++		if (buf) {
++			buf->buf.field = V4L2_FIELD_NONE;
++			buf->buf.sequence = stream->sequence;
++			buf->buf.vb2_buf.timestamp =
++					ktime_to_ns(uvc_video_get_time());
++		}
+ 	}
+ 
+ 	uvc_video_clock_decode(stream, buf, data, len);
+@@ -1242,59 +1302,10 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
+ 			return -ENODATA;
+ 		}
+ 
+-		buf->buf.field = V4L2_FIELD_NONE;
+-		buf->buf.sequence = stream->sequence;
+-		buf->buf.vb2_buf.timestamp = ktime_to_ns(uvc_video_get_time());
+-
+ 		/* TODO: Handle PTS and SCR. */
+ 		buf->state = UVC_BUF_STATE_ACTIVE;
+ 	}
+ 
+-	/*
+-	 * Mark the buffer as done if we're at the beginning of a new frame.
+-	 * End of frame detection is better implemented by checking the EOF
+-	 * bit (FID bit toggling is delayed by one frame compared to the EOF
+-	 * bit), but some devices don't set the bit at end of frame (and the
+-	 * last payload can be lost anyway). We thus must check if the FID has
+-	 * been toggled.
+-	 *
+-	 * stream->last_fid is initialized to -1, so the first isochronous
+-	 * frame will never trigger an end of frame detection.
+-	 *
+-	 * Empty buffers (bytesused == 0) don't trigger end of frame detection
+-	 * as it doesn't make sense to return an empty buffer. This also
+-	 * avoids detecting end of frame conditions at FID toggling if the
+-	 * previous payload had the EOF bit set.
+-	 */
+-	if (fid != stream->last_fid && buf->bytesused != 0) {
+-		uvc_dbg(stream->dev, FRAME,
+-			"Frame complete (FID bit toggled)\n");
+-		buf->state = UVC_BUF_STATE_READY;
+-		return -EAGAIN;
+-	}
+-
+-	/*
+-	 * Some cameras, when running two parallel streams (one MJPEG alongside
+-	 * another non-MJPEG stream), are known to lose the EOF packet for a frame.
+-	 * We can detect the end of a frame by checking for a new SOI marker, as
+-	 * the SOI always lies on the packet boundary between two frames for
+-	 * these devices.
+-	 */
+-	if (stream->dev->quirks & UVC_QUIRK_MJPEG_NO_EOF &&
+-	    (stream->cur_format->fcc == V4L2_PIX_FMT_MJPEG ||
+-	    stream->cur_format->fcc == V4L2_PIX_FMT_JPEG)) {
+-		const u8 *packet = data + header_len;
+-
+-		if (len >= header_len + 2 &&
+-		    packet[0] == 0xff && packet[1] == JPEG_MARKER_SOI &&
+-		    buf->bytesused != 0) {
+-			buf->state = UVC_BUF_STATE_READY;
+-			buf->error = 1;
+-			stream->last_fid ^= UVC_STREAM_FID;
+-			return -EAGAIN;
+-		}
+-	}
+-
+ 	stream->last_fid = fid;
+ 
+ 	return header_len;
+diff --git a/drivers/scsi/elx/libefc/efclib.c b/drivers/scsi/elx/libefc/efclib.c
+index dd3e3d0..ceec0e2 100644
+--- a/drivers/scsi/elx/libefc/efclib.c
++++ b/drivers/scsi/elx/libefc/efclib.c
+@@ -50,6 +50,8 @@ int efcport_init(struct efc *efc)
+ 						sizeof(struct efc_els_io_req));
+ 	if (!efc->els_io_pool) {
+ 		efc_log_err(efc, "Can't allocate els io pool\n");
++		dma_pool_destroy(efc->node_dma_pool);
++		mempool_destroy(efc->node_pool);
+ 		return -ENOMEM;
+ 	}
+ 
+diff --git a/drivers/usb/typec/tcpm/tcpm.c b/drivers/usb/typec/tcpm/tcpm.c
+index e3bd844..c617ec2 100644
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -381,12 +381,14 @@ struct pd_revision_info {
+  * @sink_wait_cap_time: Deadline (in ms) for tTypeCSinkWaitCap timer
+  * @ps_src_wait_off_time: Deadline (in ms) for tPSSourceOff timer
+  * @cc_debounce_time: Deadline (in ms) for tCCDebounce timer
++ * @sender_response_time: Deadline (in ms) for tSenderResponse timer
+  */
+ struct pd_timings {
+ 	u32 sink_wait_cap_time;
+ 	u32 ps_src_off_time;
+ 	u32 cc_debounce_time;
+ 	u32 snk_bc12_cmpletion_time;
++	u32 sender_response_time;
+ };
+ 
+ /* Convert microwatt to watt */
+@@ -2173,23 +2175,24 @@ static void svdm_consume_modes(struct tcpm_port *port, const u32 *p, int cnt,
+ 	switch (rx_sop_type) {
+ 	case TCPC_TX_SOP_PRIME:
+ 		pmdata = &port->mode_data_prime;
+-		if (pmdata->altmodes >= ARRAY_SIZE(port->plug_prime_altmode)) {
+-			/* Already logged in svdm_consume_svids() */
+-			return;
+-		}
+ 		break;
+ 	case TCPC_TX_SOP:
+ 		pmdata = &port->mode_data;
+-		if (pmdata->altmodes >= ARRAY_SIZE(port->partner_altmode)) {
+-			/* Already logged in svdm_consume_svids() */
+-			return;
+-		}
+ 		break;
+ 	default:
+ 		return;
+ 	}
+ 
++	if (pmdata->svid_index < 0 || pmdata->svid_index >= pmdata->nsvids) {
++		tcpm_log(port, "Invalid SVID index %d", pmdata->svid_index);
++		return;
++	}
++
+ 	for (i = 1; i < cnt; i++) {
++		if (pmdata->altmodes >= ALTMODE_DISCOVERY_MAX) {
++			/* Already logged in svdm_consume_svids() */
++			return;
++		}
+ 		paltmode = &pmdata->altmode_desc[pmdata->altmodes];
+ 		memset(paltmode, 0, sizeof(*paltmode));
+ 
+@@ -4286,7 +4289,7 @@ static bool tcpm_send_queued_message(struct tcpm_port *port)
+ 			} else if (port->pwr_role == TYPEC_SOURCE) {
+ 				tcpm_ams_finish(port);
+ 				tcpm_set_state(port, HARD_RESET_SEND,
+-					       PD_T_SENDER_RESPONSE);
++					       port->timings.sender_response_time);
+ 			} else {
+ 				tcpm_ams_finish(port);
+ 			}
+@@ -5519,7 +5522,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 			port->caps_count = 0;
+ 			port->pd_capable = true;
+ 			tcpm_set_state_cond(port, SRC_SEND_CAPABILITIES_TIMEOUT,
+-					    PD_T_SENDER_RESPONSE);
++					    port->timings.sender_response_time);
+ 		}
+ 		break;
+ 	case SRC_SEND_CAPABILITIES_TIMEOUT:
+@@ -5871,7 +5874,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 			tcpm_set_state(port, SNK_WAIT_CAPABILITIES, 0);
+ 		} else {
+ 			tcpm_set_state_cond(port, hard_reset_state(port),
+-					    PD_T_SENDER_RESPONSE);
++					    port->timings.sender_response_time);
+ 		}
+ 		break;
+ 	case SNK_NEGOTIATE_PPS_CAPABILITIES:
+@@ -5896,7 +5899,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 				tcpm_set_state(port, SNK_READY, 0);
+ 		} else {
+ 			tcpm_set_state_cond(port, hard_reset_state(port),
+-					    PD_T_SENDER_RESPONSE);
++					    port->timings.sender_response_time);
+ 		}
+ 		break;
+ 	case SNK_TRANSITION_SINK:
+@@ -6188,7 +6191,8 @@ static void run_state_machine(struct tcpm_port *port)
+ 			port->message_id_prime = 0;
+ 			port->rx_msgid_prime = -1;
+ 			tcpm_pd_send_control(port, PD_CTRL_SOFT_RESET, TCPC_TX_SOP_PRIME);
+-			tcpm_set_state_cond(port, ready_state(port), PD_T_SENDER_RESPONSE);
++			tcpm_set_state_cond(port, ready_state(port),
++					    port->timings.sender_response_time);
+ 		} else {
+ 			port->message_id = 0;
+ 			port->rx_msgid = -1;
+@@ -6198,7 +6202,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 				tcpm_set_state_cond(port, hard_reset_state(port), 0);
+ 			else
+ 				tcpm_set_state_cond(port, hard_reset_state(port),
+-						    PD_T_SENDER_RESPONSE);
++						    port->timings.sender_response_time);
+ 		}
+ 		break;
+ 
+@@ -6210,7 +6214,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 			port->send_discover_prime = false;
+ 		}
+ 		tcpm_set_state_cond(port, DR_SWAP_SEND_TIMEOUT,
+-				    PD_T_SENDER_RESPONSE);
++				    port->timings.sender_response_time);
+ 		break;
+ 	case DR_SWAP_ACCEPT:
+ 		tcpm_pd_send_control(port, PD_CTRL_ACCEPT, TCPC_TX_SOP);
+@@ -6244,7 +6248,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 			tcpm_set_state(port, ERROR_RECOVERY, 0);
+ 			break;
+ 		}
+-		tcpm_set_state_cond(port, FR_SWAP_SEND_TIMEOUT, PD_T_SENDER_RESPONSE);
++		tcpm_set_state_cond(port, FR_SWAP_SEND_TIMEOUT, port->timings.sender_response_time);
+ 		break;
+ 	case FR_SWAP_SEND_TIMEOUT:
+ 		tcpm_set_state(port, ERROR_RECOVERY, 0);
+@@ -6276,7 +6280,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 	case PR_SWAP_SEND:
+ 		tcpm_pd_send_control(port, PD_CTRL_PR_SWAP, TCPC_TX_SOP);
+ 		tcpm_set_state_cond(port, PR_SWAP_SEND_TIMEOUT,
+-				    PD_T_SENDER_RESPONSE);
++				    port->timings.sender_response_time);
+ 		break;
+ 	case PR_SWAP_SEND_TIMEOUT:
+ 		tcpm_swap_complete(port, -ETIMEDOUT);
+@@ -6373,7 +6377,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 	case VCONN_SWAP_SEND:
+ 		tcpm_pd_send_control(port, PD_CTRL_VCONN_SWAP, TCPC_TX_SOP);
+ 		tcpm_set_state(port, VCONN_SWAP_SEND_TIMEOUT,
+-			       PD_T_SENDER_RESPONSE);
++			       port->timings.sender_response_time);
+ 		break;
+ 	case VCONN_SWAP_SEND_TIMEOUT:
+ 		tcpm_swap_complete(port, -ETIMEDOUT);
+@@ -6455,7 +6459,7 @@ static void run_state_machine(struct tcpm_port *port)
+ 	case GET_STATUS_SEND:
+ 		tcpm_pd_send_control(port, PD_CTRL_GET_STATUS, TCPC_TX_SOP);
+ 		tcpm_set_state(port, GET_STATUS_SEND_TIMEOUT,
+-			       PD_T_SENDER_RESPONSE);
++			       port->timings.sender_response_time);
+ 		break;
+ 	case GET_STATUS_SEND_TIMEOUT:
+ 		tcpm_set_state(port, ready_state(port), 0);
+@@ -6463,14 +6467,14 @@ static void run_state_machine(struct tcpm_port *port)
+ 	case GET_PPS_STATUS_SEND:
+ 		tcpm_pd_send_control(port, PD_CTRL_GET_PPS_STATUS, TCPC_TX_SOP);
+ 		tcpm_set_state(port, GET_PPS_STATUS_SEND_TIMEOUT,
+-			       PD_T_SENDER_RESPONSE);
++			       port->timings.sender_response_time);
+ 		break;
+ 	case GET_PPS_STATUS_SEND_TIMEOUT:
+ 		tcpm_set_state(port, ready_state(port), 0);
+ 		break;
+ 	case GET_SINK_CAP:
+ 		tcpm_pd_send_control(port, PD_CTRL_GET_SINK_CAP, TCPC_TX_SOP);
+-		tcpm_set_state(port, GET_SINK_CAP_TIMEOUT, PD_T_SENDER_RESPONSE);
++		tcpm_set_state(port, GET_SINK_CAP_TIMEOUT, port->timings.sender_response_time);
+ 		break;
+ 	case GET_SINK_CAP_TIMEOUT:
+ 		port->sink_cap_done = true;
+@@ -8003,6 +8007,12 @@ static void tcpm_fw_get_timings(struct tcpm_port *port, struct fwnode_handle *fw
+ 	ret = fwnode_property_read_u32(fwnode, "sink-bc12-completion-time-ms", &val);
+ 	if (!ret)
+ 		port->timings.snk_bc12_cmpletion_time = val;
++
++	ret = fwnode_property_read_u32(fwnode, "sender-response-time-ms", &val);
++	if (!ret)
++		port->timings.sender_response_time = val;
++	else
++		port->timings.sender_response_time = PD_T_SENDER_RESPONSE;
+ }
+ 
+ static void tcpm_fw_get_pd_ident(struct tcpm_port *port)
+diff --git a/fs/erofs/data.c b/fs/erofs/data.c
+index 8ca2996..3e6b512 100644
+--- a/fs/erofs/data.c
++++ b/fs/erofs/data.c
+@@ -46,7 +46,7 @@ void *erofs_bread(struct erofs_buf *buf, erofs_off_t offset, bool need_kmap)
+ 		return NULL;
+ 	if (!buf->base)
+ 		buf->base = kmap_local_page(buf->page);
+-	return buf->base + (offset & ~PAGE_MASK);
++	return buf->base + ((buf->off + offset) & ~PAGE_MASK);
+ }
+ 
+ int erofs_init_metabuf(struct erofs_buf *buf, struct super_block *sb,
+diff --git a/fs/erofs/decompressor.c b/fs/erofs/decompressor.c
+index e4e59a4..1493f0f 100644
+--- a/fs/erofs/decompressor.c
++++ b/fs/erofs/decompressor.c
+@@ -7,8 +7,6 @@
+ #include "compress.h"
+ #include <linux/lz4.h>
+ 
+-#define LZ4_MAX_DISTANCE_PAGES	(DIV_ROUND_UP(LZ4_DISTANCE_MAX, PAGE_SIZE) + 1)
+-
+ static int z_erofs_load_lz4_config(struct super_block *sb,
+ 			    struct erofs_super_block *dsb, void *data, int size)
+ {
+@@ -21,8 +19,6 @@ static int z_erofs_load_lz4_config(struct super_block *sb,
+ 			erofs_err(sb, "invalid lz4 cfgs, size=%u", size);
+ 			return -EINVAL;
+ 		}
+-		distance = le16_to_cpu(lz4->max_distance);
+-
+ 		sbi->lz4.max_pclusterblks = le16_to_cpu(lz4->max_pclusterblks);
+ 		if (!sbi->lz4.max_pclusterblks) {
+ 			sbi->lz4.max_pclusterblks = 1;	/* reserved case */
+@@ -36,45 +32,25 @@ static int z_erofs_load_lz4_config(struct super_block *sb,
+ 		distance = le16_to_cpu(dsb->u1.lz4_max_distance);
+ 		sbi->lz4.max_pclusterblks = 1;
+ 	}
+-
+-	sbi->lz4.max_distance_pages = distance ?
+-					DIV_ROUND_UP(distance, PAGE_SIZE) + 1 :
+-					LZ4_MAX_DISTANCE_PAGES;
+ 	return z_erofs_gbuf_growsize(sbi->lz4.max_pclusterblks);
+ }
+ 
+ /*
+- * Fill all gaps with bounce pages if it's a sparse page list. Also check if
+- * all physical pages are consecutive, which can be seen for moderate CR.
++ * Fill all gaps with bounce pages if it's a sparse page list (for example some
++ * folios are already uptodate and thus can be mapped into userspace). Also
++ * check if pages are physically consecutive, which can be seen for moderate CR.
+  */
+-static int z_erofs_lz4_prepare_dstpages(struct z_erofs_decompress_req *rq,
+-					struct page **pagepool)
++static int z_erofs_oneshot_prepare_dstpages(struct z_erofs_decompress_req *rq,
++					    struct page **pagepool)
+ {
+-	struct page *availables[LZ4_MAX_DISTANCE_PAGES] = { NULL };
+-	unsigned long bounced[DIV_ROUND_UP(LZ4_MAX_DISTANCE_PAGES,
+-					   BITS_PER_LONG)] = { 0 };
+-	unsigned int lz4_max_distance_pages =
+-				EROFS_SB(rq->sb)->lz4.max_distance_pages;
+ 	void *kaddr = NULL;
+-	unsigned int i, j, top;
++	unsigned int i;
+ 
+-	top = 0;
+-	for (i = j = 0; i < rq->outpages; ++i, ++j) {
+-		struct page *const page = rq->out[i];
+-		struct page *victim;
+-
+-		if (j >= lz4_max_distance_pages)
+-			j = 0;
+-
+-		/* 'valid' bounced can only be tested after a complete round */
+-		if (!rq->fillgaps && test_bit(j, bounced)) {
+-			DBG_BUGON(i < lz4_max_distance_pages);
+-			DBG_BUGON(top >= lz4_max_distance_pages);
+-			availables[top++] = rq->out[i - lz4_max_distance_pages];
+-		}
++	for (i = 0; i < rq->outpages; ++i) {
++		struct page *page, *victim;
+ 
++		page = rq->out[i];
+ 		if (page) {
+-			__clear_bit(j, bounced);
+ 			if (!PageHighMem(page)) {
+ 				if (!i) {
+ 					kaddr = page_address(page);
+@@ -86,21 +62,14 @@ static int z_erofs_lz4_prepare_dstpages(struct z_erofs_decompress_req *rq,
+ 					continue;
+ 				}
+ 			}
+-			kaddr = NULL;
+-			continue;
+-		}
+-		kaddr = NULL;
+-		__set_bit(j, bounced);
+-
+-		if (top) {
+-			victim = availables[--top];
+ 		} else {
+ 			victim = __erofs_allocpage(pagepool, rq->gfp, true);
+ 			if (!victim)
+ 				return -ENOMEM;
+ 			set_page_private(victim, Z_EROFS_SHORTLIVED_PAGE);
++			rq->out[i] = victim;
+ 		}
+-		rq->out[i] = victim;
++		kaddr = NULL;
+ 	}
+ 	return kaddr ? 1 : 0;
+ }
+@@ -272,7 +241,7 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq,
+ 		dst_maptype = 0;
+ 	} else {
+ 		/* general decoding path which can be used for all cases */
+-		ret = z_erofs_lz4_prepare_dstpages(rq, pagepool);
++		ret = z_erofs_oneshot_prepare_dstpages(rq, pagepool);
+ 		if (ret < 0)
+ 			return ret;
+ 		if (ret > 0) {
+diff --git a/fs/erofs/internal.h b/fs/erofs/internal.h
+index f7f6228..dd9ce93 100644
+--- a/fs/erofs/internal.h
++++ b/fs/erofs/internal.h
+@@ -74,12 +74,8 @@ struct erofs_dev_context {
+ 	bool flatdev;
+ };
+ 
+-/* all filesystem-wide lz4 configurations */
+ struct erofs_sb_lz4_info {
+-	/* # of pages needed for EROFS lz4 rolling decompression */
+-	u16 max_distance_pages;
+-	/* maximum possible blocks for pclusters in the filesystem */
+-	u16 max_pclusterblks;
++	u16 max_pclusterblks;	/* maximum physical blocks for LZ4 pclusters */
+ };
+ 
+ struct erofs_domain {
+diff --git a/fs/erofs/zdata.c b/fs/erofs/zdata.c
+index 5794bfd..09198d1 100644
+--- a/fs/erofs/zdata.c
++++ b/fs/erofs/zdata.c
+@@ -1273,7 +1273,7 @@ static int z_erofs_decompress_pcluster(struct z_erofs_backend *be, bool eio)
+ 	const struct z_erofs_decompressor *decomp =
+ 				z_erofs_decomp[pcl->algorithmformat];
+ 	bool try_free = true;
+-	int i, j, jtop, err2, err = eio ? -EIO : 0;
++	int i, err2, err = eio ? -EIO : 0;
+ 	struct page *page;
+ 	bool overlapped;
+ 
+@@ -1348,7 +1348,6 @@ static int z_erofs_decompress_pcluster(struct z_erofs_backend *be, bool eio)
+ 	    be->compressed_pages >= be->onstack_pages + Z_EROFS_ONSTACK_PAGES)
+ 		kvfree(be->compressed_pages);
+ 
+-	jtop = 0;
+ 	z_erofs_fill_other_copies(be, err);
+ 	for (i = 0; i < be->nr_pages; ++i) {
+ 		page = be->decompressed_pages[i];
+@@ -1356,22 +1355,11 @@ static int z_erofs_decompress_pcluster(struct z_erofs_backend *be, bool eio)
+ 			continue;
+ 
+ 		DBG_BUGON(z_erofs_page_is_invalidated(page));
+-		if (!z_erofs_is_shortlived_page(page)) {
++		if (!z_erofs_is_shortlived_page(page))
+ 			erofs_onlinefolio_end(page_folio(page), err, true);
+-			continue;
+-		}
+-		if (pcl->algorithmformat != Z_EROFS_COMPRESSION_LZ4) {
++		else
+ 			erofs_pagepool_add(be->pagepool, page);
+-			continue;
+-		}
+-		for (j = 0; j < jtop && be->decompressed_pages[j] != page; ++j)
+-			;
+-		if (j >= jtop)	/* this bounce page is newly detected */
+-			be->decompressed_pages[jtop++] = page;
+ 	}
+-	while (jtop)
+-		erofs_pagepool_add(be->pagepool,
+-				   be->decompressed_pages[--jtop]);
+ 	if (be->decompressed_pages != be->onstack_pages)
+ 		kvfree(be->decompressed_pages);
+ 
+diff --git a/fs/eventpoll.c b/fs/eventpoll.c
+index 59e8823..cf1c677 100644
+--- a/fs/eventpoll.c
++++ b/fs/eventpoll.c
+@@ -1720,11 +1720,22 @@ static int ep_modify(struct eventpoll *ep, struct epitem *epi,
+ {
+ 	int pwake = 0;
+ 	poll_table pt;
++	int error;
+ 
+ 	lockdep_assert_irqs_enabled();
+ 
+ 	init_poll_funcptr(&pt, NULL);
+ 
++	/*
++	 * Create the wakeup source before committing the new event mask.
++	 * Leave the old mask and data unchanged if allocation fails.
++	 */
++	if ((event->events & EPOLLWAKEUP) && !ep_has_wakeup_source(epi)) {
++		error = ep_create_wakeup_source(epi);
++		if (error)
++			return error;
++	}
++
+ 	/*
+ 	 * Set the new event interest mask before calling f_op->poll();
+ 	 * otherwise we might miss an event that happens between the
+@@ -1732,12 +1743,9 @@ static int ep_modify(struct eventpoll *ep, struct epitem *epi,
+ 	 */
+ 	epi->event.events = event->events; /* need barrier below */
+ 	epi->event.data = event->data; /* protected by mtx */
+-	if (epi->event.events & EPOLLWAKEUP) {
+-		if (!ep_has_wakeup_source(epi))
+-			ep_create_wakeup_source(epi);
+-	} else if (ep_has_wakeup_source(epi)) {
++	if (!(epi->event.events & EPOLLWAKEUP) &&
++	    ep_has_wakeup_source(epi))
+ 		ep_destroy_wakeup_source(epi);
+-	}
+ 
+ 	/*
+ 	 * The following barrier has two effects:
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index 05f068f..ce349f8 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -2132,6 +2132,25 @@ int f2fs_sync_fs(struct super_block *sb, int sync)
+ 	return err;
+ }
+ 
++static int f2fs_sync_fs_super(struct super_block *sb, int sync)
++{
++	struct f2fs_sb_info *sbi = F2FS_SB(sb);
++	bool freeze_sync = sync &&
++			sb->s_writers.frozen == SB_FREEZE_PAGEFAULT;
++	int err;
++
++	/* freeze_super() holds s_umount for write during this sync pass. */
++	if (freeze_sync)
++		sbi->umount_lock_holder = current;
++
++	err = f2fs_sync_fs(sb, sync);
++
++	if (freeze_sync)
++		sbi->umount_lock_holder = NULL;
++
++	return err;
++}
++
+ static int f2fs_freeze(struct super_block *sb)
+ {
+ 	struct f2fs_sb_info *sbi = F2FS_SB(sb);
+@@ -3711,7 +3730,7 @@ static const struct super_operations f2fs_sops = {
+ #endif
+ 	.evict_inode	= f2fs_evict_inode,
+ 	.put_super	= f2fs_put_super,
+-	.sync_fs	= f2fs_sync_fs,
++	.sync_fs	= f2fs_sync_fs_super,
+ 	.freeze_fs	= f2fs_freeze,
+ 	.unfreeze_fs	= f2fs_unfreeze,
+ 	.statfs		= f2fs_statfs,
+diff --git a/fs/fuse/dev.c b/fs/fuse/dev.c
+index 82e1c40..255e2be 100644
+--- a/fs/fuse/dev.c
++++ b/fs/fuse/dev.c
+@@ -1030,32 +1030,32 @@ static int fuse_try_move_folio(struct fuse_copy_state *cs, struct folio **foliop
+ 	if (cs->len != folio_size(oldfolio))
+ 		goto out_fallback;
+ 
+-	if (!pipe_buf_try_steal(cs->pipe, buf))
+-		goto out_fallback;
+-
+ 	newfolio = page_folio(buf->page);
+ 
+-	folio_clear_uptodate(newfolio);
+-	folio_clear_mappedtodisk(newfolio);
+-
+ 	if (folio_test_large(newfolio))
+-		goto out_fallback_unlock;
+-
+-	if (fuse_check_folio(newfolio) != 0)
+-		goto out_fallback_unlock;
++		goto out_fallback;
+ 
+ 	/*
+ 	 * This is a new and locked page, it shouldn't be mapped or
+ 	 * have any special flags on it
+ 	 */
+ 	if (WARN_ON(folio_mapped(oldfolio)))
+-		goto out_fallback_unlock;
++		goto out_fallback;
+ 	if (WARN_ON(folio_has_private(oldfolio)))
+-		goto out_fallback_unlock;
++		goto out_fallback;
+ 	if (WARN_ON(folio_test_dirty(oldfolio) ||
+ 				folio_test_writeback(oldfolio)))
+-		goto out_fallback_unlock;
++		goto out_fallback;
+ 	if (WARN_ON(folio_test_mlocked(oldfolio)))
++		goto out_fallback;
++
++	if (!pipe_buf_try_steal(cs->pipe, buf))
++		goto out_fallback;
++
++	folio_clear_uptodate(newfolio);
++	folio_clear_mappedtodisk(newfolio);
++
++	if (fuse_check_folio(newfolio) != 0)
+ 		goto out_fallback_unlock;
+ 
+ 	replace_page_cache_folio(oldfolio, newfolio);
+diff --git a/include/linux/blk-mq.h b/include/linux/blk-mq.h
+index c7b978d..5124331 100644
+--- a/include/linux/blk-mq.h
++++ b/include/linux/blk-mq.h
+@@ -543,7 +543,11 @@ struct blk_mq_tag_set {
+ 
+ 	struct rw_semaphore	update_nr_hwq_lock;
+ 
++#ifndef __BINDGEN__
++	ANDROID_KABI_USE2(1, spinlock_t quiesce_lock, unsigned int quiesce_depth);
++#else
+ 	ANDROID_KABI_RESERVE(1);
++#endif
+ };
+ 
+ /**
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index a444f22..20a3648 100644
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -4585,6 +4585,81 @@ static inline void skb_metadata_clear(struct sk_buff *skb)
+ 	skb_metadata_set(skb, 0);
+ }
+ 
++/**
++ * skb_data_move - Move packet data and metadata after skb_push() or skb_pull().
++ * @skb: packet to operate on
++ * @len: number of bytes pushed or pulled from &sk_buff->data
++ * @n: number of bytes to memmove() from pre-push/pull &sk_buff->data
++ *
++ * Moves @n bytes of packet data, can be zero, and all bytes of skb metadata.
++ *
++ * Assumes metadata is located immediately before &sk_buff->data prior to the
++ * push/pull, and that sufficient headroom exists to hold it after an
++ * skb_push(). Otherwise, metadata is cleared and a one-time warning is issued.
++ *
++ * Prefer skb_postpull_data_move() or skb_postpush_data_move() to calling this
++ * helper directly.
++ */
++static inline void skb_data_move(struct sk_buff *skb, const int len,
++				 const unsigned int n)
++{
++	const u8 meta_len = skb_metadata_len(skb);
++	u8 *meta, *meta_end;
++
++	if (!len || (!n && !meta_len))
++		return;
++
++	if (!meta_len)
++		goto no_metadata;
++
++	meta_end = skb_metadata_end(skb);
++	meta = meta_end - meta_len;
++
++	if (WARN_ON_ONCE(meta_end + len != skb->data ||
++			 meta_len > skb_headroom(skb))) {
++		skb_metadata_clear(skb);
++		goto no_metadata;
++	}
++
++	memmove(meta + len, meta, meta_len + n);
++	return;
++
++no_metadata:
++	memmove(skb->data, skb->data - len, n);
++}
++
++/**
++ * skb_postpull_data_move - Move packet data and metadata after skb_pull().
++ * @skb: packet to operate on
++ * @len: number of bytes pulled from &sk_buff->data
++ * @n: number of bytes to memmove() from pre-pull &sk_buff->data
++ *
++ * See skb_data_move() for details.
++ */
++static inline void skb_postpull_data_move(struct sk_buff *skb,
++					  const unsigned int len,
++					  const unsigned int n)
++{
++	DEBUG_NET_WARN_ON_ONCE(len > INT_MAX);
++	skb_data_move(skb, len, n);
++}
++
++/**
++ * skb_postpush_data_move - Move packet data and metadata after skb_push().
++ * @skb: packet to operate on
++ * @len: number of bytes pushed onto &sk_buff->data
++ * @n: number of bytes to memmove() from pre-push &sk_buff->data
++ *
++ * See skb_data_move() for details.
++ */
++static inline void skb_postpush_data_move(struct sk_buff *skb,
++					  const unsigned int len,
++					  const unsigned int n)
++{
++	DEBUG_NET_WARN_ON_ONCE(len > INT_MAX);
++	skb_data_move(skb, -len, n);
++}
++
+ struct sk_buff *skb_clone_sk(struct sk_buff *skb);
+ 
+ #ifdef CONFIG_NETWORK_PHY_TIMESTAMPING
+diff --git a/kernel/bpf/bpf_iter.c b/kernel/bpf/bpf_iter.c
+index 6ac3543..0aacc2b 100644
+--- a/kernel/bpf/bpf_iter.c
++++ b/kernel/bpf/bpf_iter.c
+@@ -342,6 +342,13 @@ int bpf_iter_prog_supported(struct bpf_prog *prog)
+ 	const char *prefix = BPF_ITER_FUNC_PREFIX;
+ 	int prefix_len = strlen(prefix);
+ 
++	/*
++	 * The attach function of a program that has a target program is a
++	 * function of that program, whatever its name is.
++	 */
++	if (prog->aux->dst_prog)
++		return -EINVAL;
++
+ 	if (strncmp(attach_fname, prefix, prefix_len))
+ 		return -EINVAL;
+ 
+diff --git a/kernel/bpf/btf.c b/kernel/bpf/btf.c
+index 4da360a..9a9aaa8 100644
+--- a/kernel/bpf/btf.c
++++ b/kernel/bpf/btf.c
+@@ -954,6 +954,8 @@ static const struct btf_type *btf_type_skip_qualifiers(const struct btf *btf,
+ }
+ 
+ #define BTF_SHOW_MAX_ITER	10
++/* nested structs and arrays shown; __btf_show_indent() has as many columns */
++#define BTF_SHOW_MAX_DEPTH	32
+ 
+ #define BTF_KIND_BIT(kind)	(1ULL << kind)
+ 
+@@ -1347,8 +1349,18 @@ static void *btf_show_start_aggr_type(struct btf_show *show,
+ 				      const struct btf_type *t,
+ 				      u32 type_id, void *data)
+ {
+-	void *safe_data = btf_show_start_type(show, t, type_id, data);
++	void *safe_data;
++
++	/*
++	 * Structs and arrays are shown by recursion.  BTF loading bounds the
++	 * depth of one resolve walk, not how deep resolved types may nest.
++	 */
++	if (show->state.depth >= BTF_SHOW_MAX_DEPTH) {
++		show->state.status = -E2BIG;
++		return NULL;
++	}
+ 
++	safe_data = btf_show_start_type(show, t, type_id, data);
+ 	if (!safe_data)
+ 		return safe_data;
+ 
+@@ -1608,15 +1620,16 @@ static int btf_add_type(struct btf_verifier_env *env, struct btf_type *t)
+ 		/* Expand 'types' array */
+ 
+ 		struct btf_type **new_types;
+-		u32 expand_by, new_size;
++		u32 expand_by, new_size, max_size;
+ 
+-		if (btf->start_id + btf->types_size == BTF_MAX_TYPE) {
++		if (btf->start_id + btf->types_size >= BTF_MAX_TYPE) {
+ 			btf_verifier_log(env, "Exceeded max num of types");
+ 			return -E2BIG;
+ 		}
+ 
++		max_size = BTF_MAX_TYPE - btf->start_id;
+ 		expand_by = max_t(u32, btf->types_size >> 2, 16);
+-		new_size = min_t(u32, BTF_MAX_TYPE,
++		new_size = min_t(u32, max_size,
+ 				 btf->types_size + expand_by);
+ 
+ 		new_types = kvcalloc(new_size, sizeof(*new_types),
+@@ -5252,6 +5265,7 @@ static int btf_check_all_metas(struct btf_verifier_env *env)
+ 	struct btf *btf = env->btf;
+ 	struct btf_header *hdr;
+ 	void *cur, *end;
++	int err;
+ 
+ 	hdr = &btf->hdr;
+ 	cur = btf->nohdr_data + hdr->type_off;
+@@ -5266,7 +5280,10 @@ static int btf_check_all_metas(struct btf_verifier_env *env)
+ 		if (meta_size < 0)
+ 			return meta_size;
+ 
+-		btf_add_type(env, t);
++		err = btf_add_type(env, t);
++		if (err)
++			return err;
++
+ 		cur += meta_size;
+ 		env->log_type_id++;
+ 	}
+diff --git a/kernel/bpf/cpumap.c b/kernel/bpf/cpumap.c
+index 306bf98..06848db 100644
+--- a/kernel/bpf/cpumap.c
++++ b/kernel/bpf/cpumap.c
+@@ -45,6 +45,7 @@
+  */
+ 
+ #define CPU_MAP_BULK_SIZE 8  /* 8 == one cacheline on 64-bit archs */
++#define CPU_MAP_HELD_DEVS 2048
+ struct bpf_cpu_map_entry;
+ struct bpf_cpu_map;
+ 
+@@ -74,6 +75,13 @@ struct bpf_cpu_map_entry {
+ 
+ 	struct completion kthread_running;
+ 	struct rcu_work free_work;
++
++	/*
++	 * Every frame and skb in the queue holds a reference to its device.
++	 * The kthread keeps it until nothing is left in GRO.
++	 */
++	struct net_device *held[CPU_MAP_HELD_DEVS];
++	u32 nr_held;
+ };
+ 
+ struct bpf_cpu_map {
+@@ -129,9 +137,11 @@ static void __cpu_map_ring_cleanup(struct ptr_ring *ring)
+ 		WARN_ON_ONCE(1);
+ 		if (unlikely(__ptr_test_bit(0, &ptr))) {
+ 			__ptr_clear_bit(0, &ptr);
++			dev_put(((struct sk_buff *)ptr)->dev);
+ 			kfree_skb(ptr);
+ 			continue;
+ 		}
++		dev_put(((struct xdp_frame *)ptr)->dev_rx);
+ 		xdp_return_frame(ptr);
+ 	}
+ }
+@@ -308,7 +318,7 @@ static int cpu_map_kthread_run(void *data)
+ 		void *frames[CPUMAP_BATCH];
+ 		void *skbs[CPUMAP_BATCH];
+ 		u32 i, n, m;
+-		bool empty;
++		bool empty, full;
+ 
+ 		/* Release CPU reschedule checks */
+ 		if (__ptr_ring_empty(rcpu->queue)) {
+@@ -341,10 +351,12 @@ static int cpu_map_kthread_run(void *data)
+ 				struct sk_buff *skb = f;
+ 
+ 				__ptr_clear_bit(0, &skb);
++				rcpu->held[rcpu->nr_held++] = skb->dev;
+ 				skbs[ret.skb_n++] = skb;
+ 				continue;
+ 			}
+ 
++			rcpu->held[rcpu->nr_held++] = ((struct xdp_frame *)f)->dev_rx;
+ 			frames[ret.xdp_n++] = f;
+ 			page = virt_to_page(f);
+ 
+@@ -395,10 +407,13 @@ static int cpu_map_kthread_run(void *data)
+ 		/* Flush either every 64 packets or in case of empty ring */
+ 		packets += n;
+ 		empty = __ptr_ring_empty(rcpu->queue);
+-		if (packets >= NAPI_POLL_WEIGHT || empty) {
+-			cpu_map_gro_flush(rcpu, empty);
++		full = empty || rcpu->nr_held > CPU_MAP_HELD_DEVS - CPUMAP_BATCH;
++		if (packets >= NAPI_POLL_WEIGHT || full) {
++			cpu_map_gro_flush(rcpu, full);
+ 			packets = 0;
+ 		}
++		while (full && rcpu->nr_held)
++			dev_put(rcpu->held[--rcpu->nr_held]);
+ 
+ 		local_bh_enable(); /* resched point, may call do_softirq() */
+ 	}
+@@ -730,12 +745,14 @@ static void bq_flush_to_queue(struct xdp_bulk_queue *bq)
+ 
+ 	for (i = 0; i < bq->count; i++) {
+ 		struct xdp_frame *xdpf = bq->q[i];
+-		int err;
+ 
+-		err = __ptr_ring_produce(q, xdpf);
+-		if (err) {
++		if (__ptr_ring_full(q)) {
+ 			drops++;
+ 			xdp_return_frame_rx_napi(xdpf);
++		} else {
++			/* The device cannot go before the flush, from now on it can */
++			dev_hold(xdpf->dev_rx);
++			__ptr_ring_produce(q, xdpf);
+ 		}
+ 		processed++;
+ 	}
+@@ -799,11 +816,15 @@ int cpu_map_generic_redirect(struct bpf_cpu_map_entry *rcpu,
+ 
+ 	__skb_pull(skb, skb->mac_len);
+ 	skb_set_redirected(skb, false);
++	dev_hold(skb->dev);
+ 	__ptr_set_bit(0, &skb);
+ 
+ 	ret = ptr_ring_produce(rcpu->queue, skb);
+-	if (ret < 0)
++	if (ret < 0) {
++		__ptr_clear_bit(0, &skb);
++		dev_put(skb->dev);
+ 		goto trace;
++	}
+ 
+ 	wake_up_process(rcpu->kthread);
+ trace:
+diff --git a/kernel/bpf/devmap.c b/kernel/bpf/devmap.c
+index cc0a43e..61d304c 100644
+--- a/kernel/bpf/devmap.c
++++ b/kernel/bpf/devmap.c
+@@ -350,6 +350,7 @@ static int dev_map_bpf_prog_run(struct bpf_prog *xdp_prog,
+ 
+ 		xdp_convert_frame_to_buff(xdpf, &xdp);
+ 		xdp.txq = &txq;
++		rxq.mem.type = xdpf->mem_type;
+ 		xdp.rxq = &rxq;
+ 
+ 		act = bpf_prog_run_xdp(xdp_prog, &xdp);
+diff --git a/kernel/bpf/helpers.c b/kernel/bpf/helpers.c
+index 68da6dc..a10798b 100644
+--- a/kernel/bpf/helpers.c
++++ b/kernel/bpf/helpers.c
+@@ -3966,28 +3966,42 @@ static bool bpf_task_work_ctx_tryget(struct bpf_task_work_ctx *ctx)
+ 	return refcount_inc_not_zero(&ctx->refcnt);
+ }
+ 
++static void bpf_task_work_destroy(struct irq_work *irq_work)
++{
++	struct bpf_task_work_ctx *ctx = container_of(irq_work, struct bpf_task_work_ctx, irq_work);
++
++	bpf_task_work_ctx_reset(ctx);
++	kfree_rcu(ctx, rcu);
++}
++
+ static void bpf_task_work_ctx_put(struct bpf_task_work_ctx *ctx)
+ {
+ 	if (!refcount_dec_and_test(&ctx->refcnt))
+ 		return;
+ 
+-	bpf_task_work_ctx_reset(ctx);
+-
+-	/* bpf_mem_free expects migration to be disabled */
+-	migrate_disable();
+-	bpf_mem_free(&bpf_global_ma, ctx);
+-	migrate_enable();
++	if (irqs_disabled()) {
++		ctx->irq_work = IRQ_WORK_INIT(bpf_task_work_destroy);
++		irq_work_queue(&ctx->irq_work);
++	} else {
++		bpf_task_work_destroy(&ctx->irq_work);
++	}
+ }
+ 
+-static void bpf_task_work_cancel(struct bpf_task_work_ctx *ctx)
++static void bpf_task_work_cancel(struct bpf_task_work_ctx *ctx,
++				 struct task_struct *task)
+ {
+ 	/*
+ 	 * Scheduled task_work callback holds ctx ref, so if we successfully
+ 	 * cancelled, we put that ref on callback's behalf. If we couldn't
+ 	 * cancel, callback will inevitably run or has already completed
+ 	 * running, and it would have taken care of its ctx ref itself.
++	 *
++	 * The caller passes the task explicitly: the scheduling handler must
++	 * not read ctx->task after the work is published (the callback may
++	 * have reset it), while in the asynchronous cancellation path
++	 * ctx->task is stable, see bpf_task_work_cancel_scheduled().
+ 	 */
+-	if (task_work_cancel(ctx->task, &ctx->work))
++	if (task_work_cancel(task, &ctx->work))
+ 		bpf_task_work_ctx_put(ctx);
+ }
+ 
+@@ -4027,17 +4041,27 @@ static void bpf_task_work_callback(struct callback_head *cb)
+ static void bpf_task_work_irq(struct irq_work *irq_work)
+ {
+ 	struct bpf_task_work_ctx *ctx = container_of(irq_work, struct bpf_task_work_ctx, irq_work);
++	struct task_struct *task;
+ 	enum bpf_task_work_state state;
+ 	int err;
+ 
+-	guard(rcu_tasks_trace)();
++	guard(rcu)();
+ 
+ 	if (cmpxchg(&ctx->state, BPF_TW_PENDING, BPF_TW_SCHEDULING) != BPF_TW_PENDING) {
+ 		bpf_task_work_ctx_put(ctx);
+ 		return;
+ 	}
+ 
+-	err = task_work_add(ctx->task, &ctx->work, ctx->mode);
++	/*
++	 * Capture the task pointer before the work is published: once the
++	 * callback runs, it may reset ctx->task. The capture happens while
++	 * this round's task reference is held, and every path that can
++	 * release it runs after this handler entered its rcu read-side
++	 * section. bpf_task_release() is put_task_struct_rcu_user(), so the
++	 * task_struct itself cannot be freed before this section ends.
++	 */
++	task = ctx->task;
++	err = task_work_add(task, &ctx->work, ctx->mode);
+ 	if (err) {
+ 		bpf_task_work_ctx_reset(ctx);
+ 		/*
+@@ -4051,14 +4075,14 @@ static void bpf_task_work_irq(struct irq_work *irq_work)
+ 
+ 	/*
+ 	 * It's technically possible for just scheduled task_work callback to
+-	 * complete running by now, going SCHEDULING -> RUNNING and then
+-	 * dropping its ctx refcount. Instead of capturing extra ref just to
+-	 * protected below ctx->state access, we rely on RCU protection to
+-	 * perform below SCHEDULING -> SCHEDULED attempt.
++	 * complete running by now, going SCHEDULING -> RUNNING, resetting
++	 * ctx->task and dropping its ctx refcount. The rcu read-side section
++	 * above keeps both the ctx memory and the captured task pointer
++	 * valid until this handler returns.
+ 	 */
+ 	state = cmpxchg(&ctx->state, BPF_TW_SCHEDULING, BPF_TW_SCHEDULED);
+ 	if (state == BPF_TW_FREED)
+-		bpf_task_work_cancel(ctx); /* clean up if we switched into FREED state */
++		bpf_task_work_cancel(ctx, task); /* clean up if we switched into FREED state */
+ }
+ 
+ static struct bpf_task_work_ctx *bpf_task_work_fetch_ctx(struct bpf_task_work *tw,
+@@ -4071,13 +4095,14 @@ static struct bpf_task_work_ctx *bpf_task_work_fetch_ctx(struct bpf_task_work *t
+ 	if (ctx)
+ 		return ctx;
+ 
+-	ctx = bpf_mem_alloc(&bpf_global_ma, sizeof(struct bpf_task_work_ctx));
++	ctx = bpf_map_kmalloc_nolock(map, sizeof(*ctx), 0, NUMA_NO_NODE);
+ 	if (!ctx)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	memset(ctx, 0, sizeof(*ctx));
+ 	refcount_set(&ctx->refcnt, 1); /* map's own ref */
+ 	ctx->state = BPF_TW_STANDBY;
++	init_irq_work(&ctx->irq_work, bpf_task_work_irq);
+ 
+ 	old_ctx = cmpxchg(&twk->ctx, NULL, ctx);
+ 	if (old_ctx) {
+@@ -4085,7 +4110,7 @@ static struct bpf_task_work_ctx *bpf_task_work_fetch_ctx(struct bpf_task_work *t
+ 		 * tw->ctx is set by concurrent BPF program, release allocated
+ 		 * memory and try to reuse already set context.
+ 		 */
+-		bpf_mem_free(&bpf_global_ma, ctx);
++		kfree_nolock(ctx);
+ 		return old_ctx;
+ 	}
+ 
+@@ -4097,19 +4122,41 @@ static struct bpf_task_work_ctx *bpf_task_work_acquire_ctx(struct bpf_task_work
+ {
+ 	struct bpf_task_work_ctx *ctx;
+ 
+-	ctx = bpf_task_work_fetch_ctx(tw, map);
+-	if (IS_ERR(ctx))
+-		return ctx;
+-
+-	/* try to get ref for task_work callback to hold */
+-	if (!bpf_task_work_ctx_tryget(ctx))
+-		return ERR_PTR(-EBUSY);
++	/*
++	 * Sleepable BPF programs hold rcu_read_lock_trace but not
++	 * regular rcu_read_lock. Since kfree_rcu waits for regular
++	 * RCU GP, the ctx can be freed while we're between reading
++	 * the pointer and incrementing the refcount. Take regular
++	 * rcu_read_lock to prevent kfree_rcu from freeing the ctx
++	 * before we can tryget it.
++	 */
++	scoped_guard(rcu) {
++		ctx = bpf_task_work_fetch_ctx(tw, map);
++		if (IS_ERR(ctx))
++			return ctx;
++
++		/* try to get ref for task_work callback to hold */
++		if (!bpf_task_work_ctx_tryget(ctx))
++			return ERR_PTR(-EBUSY);
++	}
+ 
+ 	if (cmpxchg(&ctx->state, BPF_TW_STANDBY, BPF_TW_PENDING) != BPF_TW_STANDBY) {
+ 		/* lost acquiring race or map_release_uref() stole it from us, put ref and bail */
+ 		bpf_task_work_ctx_put(ctx);
+ 		return ERR_PTR(-EBUSY);
+ 	}
++	/*
++	 * STANDBY can be published before the previous scheduling irq_work
++	 * returns. Claim PENDING before checking BUSY to order the check after
++	 * that publication. No irq_work has been queued for this attempt yet,
++	 * so reject reuse and roll back to STANDBY while BUSY is set. Preserve
++	 * FREED if deletion wins the rollback race.
++	 */
++	if (unlikely(irq_work_is_busy(&ctx->irq_work))) {
++		(void)cmpxchg(&ctx->state, BPF_TW_PENDING, BPF_TW_STANDBY);
++		bpf_task_work_ctx_put(ctx);
++		return ERR_PTR(-EBUSY);
++	}
+ 
+ 	/*
+ 	 * If no process or bpffs is holding a reference to the map, no new callbacks should be
+@@ -4159,7 +4206,6 @@ static int bpf_task_work_schedule(struct task_struct *task, struct bpf_task_work
+ 	ctx->map = map;
+ 	ctx->map_val = (void *)tw - map->record->task_work_off;
+ 	init_task_work(&ctx->work, bpf_task_work_callback);
+-	init_irq_work(&ctx->irq_work, bpf_task_work_irq);
+ 
+ 	irq_work_queue(&ctx->irq_work);
+ 	return 0;
+@@ -4215,7 +4261,13 @@ static void bpf_task_work_cancel_scheduled(struct irq_work *irq_work)
+ {
+ 	struct bpf_task_work_ctx *ctx = container_of(irq_work, struct bpf_task_work_ctx, irq_work);
+ 
+-	bpf_task_work_cancel(ctx); /* this might put task_work callback's ref */
++	/*
++	 * Deletion observed SCHEDULED and won against the callback's
++	 * transition to RUNNING. The callback takes its FREED exit without
++	 * resetting ctx->task, and the transferred map reference prevents
++	 * destruction until cancellation completes.
++	 */
++	bpf_task_work_cancel(ctx, ctx->task); /* this might put task_work callback's ref */
+ 	bpf_task_work_ctx_put(ctx); /* and here we put map's own ref that was transferred to us */
+ }
+ 
+diff --git a/kernel/bpf/offload.c b/kernel/bpf/offload.c
+index 42ae8d5..4c1bada 100644
+--- a/kernel/bpf/offload.c
++++ b/kernel/bpf/offload.c
+@@ -260,7 +260,14 @@ int bpf_prog_dev_bound_init(struct bpf_prog *prog, union bpf_attr *attr)
+ 	prog->aux->offload_requested = !(attr->prog_flags & BPF_F_XDP_DEV_BOUND_ONLY);
+ 
+ 	down_write(&bpf_devs_lock);
+-	err = __bpf_prog_dev_bound_init(prog, netdev);
++	/*
++	 * Behind bpf_dev_bound_netdev_unregister() nobody would take the
++	 * program off the device, which goes once the reference is dropped.
++	 */
++	if (READ_ONCE(netdev->reg_state) == NETREG_REGISTERED)
++		err = __bpf_prog_dev_bound_init(prog, netdev);
++	else
++		err = -EINVAL;
+ 	up_write(&bpf_devs_lock);
+ 
+ out:
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index 783baeb..753f0e6 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -3727,6 +3727,19 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
+ 		err = -EINVAL;
+ 		goto out_unlock;
+ 	}
++	/*
++	 * The size of these contexts depends on what the program is attached
++	 * to, or run with. That is compared with max_ctx_offset of the program,
++	 * and nobody looks at the one of its extensions.
++	 */
++	if (prog->type == BPF_PROG_TYPE_EXT &&
++	    (tgt_prog->type == BPF_PROG_TYPE_RAW_TRACEPOINT ||
++	     tgt_prog->type == BPF_PROG_TYPE_TRACEPOINT ||
++	     tgt_prog->type == BPF_PROG_TYPE_SYSCALL) &&
++	    prog->aux->max_ctx_offset > tgt_prog->aux->max_ctx_offset) {
++		err = -EINVAL;
++		goto out_unlock;
++	}
+ 
+ 	err = bpf_link_prime(&link->link.link, &link_primer);
+ 	if (err)
+@@ -3896,19 +3909,19 @@ static int bpf_perf_link_fill_common(const struct perf_event *event,
+ 		*ulenp = 1;
+ 	}
+ 	if (!uname)
+-		return 0;
++		goto out;
+ 
+ 	if (buf) {
+ 		err = bpf_copy_to_user(uname, buf, ulen, len);
+-		if (err)
+-			return err;
+ 	} else {
+ 		char zero = '\0';
+ 
+ 		if (put_user(zero, uname))
+-			return -EFAULT;
++			err = -EFAULT;
+ 	}
+-	return 0;
++out:
++	kfree_const(buf);
++	return err;
+ }
+ 
+ #ifdef CONFIG_KPROBE_EVENTS
+@@ -3965,6 +3978,7 @@ static void bpf_perf_link_fdinfo_kprobe(const struct perf_event *event,
+ 		   name, offset, missed, addr,
+ 		   type == BPF_FD_TYPE_KRETPROBE ?  "kretprobe" : "kprobe",
+ 		   event->bpf_cookie);
++	kfree_const(name);
+ }
+ #endif
+ 
+@@ -4018,6 +4032,7 @@ static void bpf_perf_link_fdinfo_uprobe(const struct perf_event *event,
+ 		   name, offset, ref_ctr_offset,
+ 		   type == BPF_FD_TYPE_URETPROBE ?  "uretprobe" : "uprobe",
+ 		   event->bpf_cookie);
++	kfree_const(name);
+ }
+ #endif
+ 
+@@ -4116,6 +4131,7 @@ static void bpf_tracepoint_link_show_fdinfo(const struct perf_event *event,
+ 		   "event_type:\t%s\n"
+ 		   "cookie:\t%llu\n",
+ 		   name, "tracepoint", event->bpf_cookie);
++	kfree_const(name);
+ }
+ 
+ static void bpf_probe_link_show_fdinfo(const struct perf_event *event,
+@@ -5286,7 +5302,11 @@ static int bpf_map_get_info_by_fd(struct file *file,
+ 	info_len = min_t(u32, sizeof(info), info_len);
+ 
+ 	memset(&info, 0, sizeof(info));
+-	if (copy_from_user(&info, uinfo, info_len))
++	if (info_len >= offsetofend(struct bpf_map_info, hash) &&
++	    get_user(info.hash, &uinfo->hash))
++		return -EFAULT;
++	if (info_len >= offsetofend(struct bpf_map_info, hash_size) &&
++	    get_user(info.hash_size, &uinfo->hash_size))
+ 		return -EFAULT;
+ 
+ 	info.type = map->map_type;
+@@ -5599,11 +5619,13 @@ static int bpf_task_fd_query(const union bpf_attr *attr,
+ 		err = bpf_get_perf_event_info(event, &prog_id, &fd_type,
+ 					      &buf, &probe_offset,
+ 					      &probe_addr, NULL);
+-		if (!err)
++		if (!err) {
+ 			err = bpf_task_fd_query_copy(attr, uattr, prog_id,
+ 						     fd_type, buf,
+ 						     probe_offset,
+ 						     probe_addr);
++			kfree_const(buf);
++		}
+ 		goto put_file;
+ 	}
+ 
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index 153a7c1..22ea355 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -16558,7 +16558,7 @@ static void regs_refine_cond_op(struct bpf_reg_state *reg1, struct bpf_reg_state
+ 		 * this restriction. I.e., !(r1 & 0x3) means neither bit 0 nor
+ 		 * bit 1 is set, which we can readily use in adjustments.
+ 		 */
+-		if (!is_power_of_2(val))
++		if (hweight64(val) != 1)
+ 			break;
+ 		if (is_jmp32) {
+ 			t = tnum_or(tnum_subreg(reg1->var_off), tnum_const(val));
+@@ -23925,6 +23925,15 @@ int bpf_check_attach_target(struct bpf_verifier_log *log,
+ 					"Extension programs should be JITed\n");
+ 				return -EINVAL;
+ 			}
++			/*
++			 * How much of the buffer of the tracepoint is used
++			 * is checked for the program that is attached to it.
++			 */
++			if (tgt_prog->type == BPF_PROG_TYPE_RAW_TRACEPOINT_WRITABLE) {
++				bpf_log(log,
++					"Cannot extend a writable raw tracepoint program\n");
++				return -EINVAL;
++			}
+ 			tgt_changes_pkt_data = aux->func
+ 					       ? aux->func[subprog]->aux->changes_pkt_data
+ 					       : aux->changes_pkt_data;
+diff --git a/kernel/cgroup/cpuset.c b/kernel/cgroup/cpuset.c
+index 8ebff1c..f3b4347 100644
+--- a/kernel/cgroup/cpuset.c
++++ b/kernel/cgroup/cpuset.c
+@@ -2099,6 +2099,8 @@ static void compute_partition_effective_cpumask(struct cpuset *cs,
+ 	struct cpuset *child;
+ 	bool populated = partition_is_populated(cs, NULL);
+ 
++	WARN_ON_ONCE(!is_partition_valid(cs));
++
+ 	/*
+ 	 * Check child partition roots to see if they should be
+ 	 * invalidated when
+@@ -2837,6 +2839,8 @@ static void update_nodemasks_hier(struct cpuset *cs, nodemask_t *new_mems)
+ 			continue;
+ 		rcu_read_unlock();
+ 
++		check_insane_mems_config(new_mems);
++
+ 		spin_lock_irq(&callback_lock);
+ 		cp->effective_mems = *new_mems;
+ 		spin_unlock_irq(&callback_lock);
+@@ -2892,8 +2896,6 @@ static int update_nodemask(struct cpuset *cs, struct cpuset *trialcs,
+ 	if (retval < 0)
+ 		goto done;
+ 
+-	check_insane_mems_config(&trialcs->mems_allowed);
+-
+ 	spin_lock_irq(&callback_lock);
+ 	cs->mems_allowed = trialcs->mems_allowed;
+ 	spin_unlock_irq(&callback_lock);
+@@ -3974,9 +3976,12 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
+ 
+ 	if (partcmd >= 0) {
+ 		update_parent_effective_cpumask(cs, partcmd, NULL, tmp);
+-		if ((partcmd == partcmd_invalidate) || is_partition_valid(cs)) {
++		if (is_partition_valid(cs)) {
+ 			compute_partition_effective_cpumask(cs, &new_cpus);
+ 			cpuset_force_rebuild();
++		} else if (partcmd == partcmd_invalidate) {
++			compute_effective_cpumask(&new_cpus, cs, parent);
++			cpuset_force_rebuild();
+ 		}
+ 	}
+ 
+@@ -4276,10 +4281,21 @@ nodemask_t cpuset_mems_allowed(struct task_struct *tsk)
+  * @nodemask: the nodemask to be checked
+  *
+  * Are any of the nodes in the nodemask allowed in current->mems_allowed?
++ *
++ * A cpuset update rebinds the task's mempolicy and changes mems_allowed in
++ * separate steps, so retry if an update raced with the check.
+  */
+ int cpuset_nodemask_valid_mems_allowed(nodemask_t *nodemask)
+ {
+-	return nodes_intersects(*nodemask, current->mems_allowed);
++	unsigned int seq;
++	int ret;
++
++	do {
++		seq = read_mems_allowed_begin();
++		ret = nodes_intersects(*nodemask, current->mems_allowed);
++	} while (read_mems_allowed_retry(seq));
++
++	return ret;
+ }
+ 
+ /*
+diff --git a/kernel/time/timer.c b/kernel/time/timer.c
+index 2f5a62d..24e3df6 100644
+--- a/kernel/time/timer.c
++++ b/kernel/time/timer.c
+@@ -44,6 +44,7 @@
+ #include <linux/compat.h>
+ #include <linux/random.h>
+ #include <linux/sysctl.h>
++#include <linux/bitmap.h>
+ 
+ #include <linux/uaccess.h>
+ #include <asm/unistd.h>
+@@ -2542,6 +2543,7 @@ int timers_dead_cpu(unsigned int cpu)
+ 		for (i = 0; i < WHEEL_SIZE; i++)
+ 			migrate_timer_list(new_base, old_base->vectors + i);
+ 
++		bitmap_zero(old_base->pending_map, WHEEL_SIZE);
+ 		raw_spin_unlock(&old_base->lock);
+ 		raw_spin_unlock_irq(&new_base->lock);
+ 		put_cpu_ptr(&timer_bases);
+diff --git a/kernel/trace/bpf_trace.c b/kernel/trace/bpf_trace.c
+index 70f1292..e4413c6 100644
+--- a/kernel/trace/bpf_trace.c
++++ b/kernel/trace/bpf_trace.c
+@@ -2148,6 +2148,7 @@ int bpf_probe_unregister(struct bpf_raw_event_map *btp, struct bpf_raw_tp_link *
+ 	return tracepoint_probe_unregister(btp->tp, (void *)btp->bpf_func, link);
+ }
+ 
++/* On success the caller releases *buf with kfree_const() */
+ int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
+ 			    u32 *fd_type, const char **buf,
+ 			    u64 *probe_offset, u64 *probe_addr,
+@@ -2157,6 +2158,12 @@ int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
+ 	struct bpf_prog *prog;
+ 	int flags, err = 0;
+ 
++	/*
++	 * The list of dynamic events is walked, and a probe which has siblings
++	 * can be deleted, with its strings, while its event is in use.
++	 */
++	guard(mutex)(&event_mutex);
++
+ 	prog = event->prog;
+ 	if (!prog)
+ 		return -ENOENT;
+@@ -2197,6 +2204,12 @@ int bpf_get_perf_event_info(const struct perf_event *event, u32 *prog_id,
+ #endif
+ 	}
+ 
++	if (!err && *buf) {
++		*buf = kstrdup_const(*buf, GFP_KERNEL);
++		if (!*buf)
++			err = -ENOMEM;
++	}
++
+ 	return err;
+ }
+ 
+diff --git a/net/core/bpf_sk_storage.c b/net/core/bpf_sk_storage.c
+index 2e53839..b205e63 100644
+--- a/net/core/bpf_sk_storage.c
++++ b/net/core/bpf_sk_storage.c
+@@ -168,6 +168,13 @@ int bpf_sk_storage_clone(const struct sock *sk, struct sock *newsk)
+ 	if (!sk_storage || hlist_empty(&sk_storage->list))
+ 		goto out;
+ 
++	/*
++	 * The maps lead to newsk as soon as an element is linked, but
++	 * sk_clone() sets sk_refcnt only later.  Until then it holds whatever
++	 * the slab object held before: no reference can be had yet.
++	 */
++	refcount_set(&newsk->sk_refcnt, 0);
++
+ 	hlist_for_each_entry_rcu(selem, &sk_storage->list, snode) {
+ 		struct bpf_local_storage_elem *copy_selem;
+ 		struct bpf_local_storage_map *smap;
+diff --git a/net/core/dev.c b/net/core/dev.c
+index 69842c3..2e131cd 100644
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -2972,7 +2972,7 @@ int __netif_set_xps_queue(struct net_device *dev, const unsigned long *mask,
+ 		goto out_no_old_maps;
+ 
+ 	for (j = 0; j < dev_maps->nr_ids; j++) {
+-		for (i = num_tc, tci = j * dev_maps->num_tc; i--; tci++) {
++		for (i = dev_maps->num_tc, tci = j * dev_maps->num_tc; i--; tci++) {
+ 			map = xmap_dereference(dev_maps->attr_map[tci]);
+ 			if (!map)
+ 				continue;
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 1975a58..8da4813 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -1726,7 +1726,8 @@ BPF_CALL_5(bpf_skb_store_bytes, struct sk_buff *, skb, u32, offset,
+ 	if (flags & BPF_F_RECOMPUTE_CSUM)
+ 		__skb_postpull_rcsum(skb, ptr, len, offset);
+ 
+-	memcpy(ptr, from, len);
++	/* through a dynptr the source may be an overlapping slice of the skb */
++	memmove(ptr, from, len);
+ 
+ 	if (flags & BPF_F_RECOMPUTE_CSUM)
+ 		__skb_postpush_rcsum(skb, ptr, len, offset);
+@@ -1771,7 +1772,7 @@ BPF_CALL_4(bpf_skb_load_bytes, const struct sk_buff *, skb, u32, offset,
+ 	if (unlikely(!ptr))
+ 		goto err_clear;
+ 	if (ptr != to)
+-		memcpy(to, ptr, len);
++		memmove(to, ptr, len);
+ 
+ 	return 0;
+ err_clear:
+@@ -1853,7 +1854,7 @@ BPF_CALL_5(bpf_skb_load_bytes_relative, const struct sk_buff *, skb,
+ 	ptr = start + offset;
+ 
+ 	if (likely(ptr + len <= end)) {
+-		memcpy(to, ptr, len);
++		memmove(to, ptr, len);
+ 		return 0;
+ 	}
+ 
+@@ -3268,11 +3269,11 @@ static void bpf_skb_change_protocol(struct sk_buff *skb, u16 proto)
+ 
+ static int bpf_skb_generic_push(struct sk_buff *skb, u32 off, u32 len)
+ {
+-	/* Caller already did skb_cow() with len as headroom,
++	/* Caller already did skb_cow() with meta_len+len as headroom,
+ 	 * so no need to do it here.
+ 	 */
+ 	skb_push(skb, len);
+-	memmove(skb->data, skb->data + len, off);
++	skb_postpush_data_move(skb, len, off);
+ 	memset(skb->data + off, 0, len);
+ 
+ 	/* No skb_postpush_rcsum(skb, skb->data + off, len)
+@@ -3296,7 +3297,7 @@ static int bpf_skb_generic_pop(struct sk_buff *skb, u32 off, u32 len)
+ 	old_data = skb->data;
+ 	__skb_pull(skb, len);
+ 	skb_postpull_rcsum(skb, old_data + off, len);
+-	memmove(skb->data, old_data, off);
++	skb_postpull_data_move(skb, len, off);
+ 
+ 	return 0;
+ }
+@@ -3506,6 +3507,7 @@ static int bpf_skb_net_grow(struct sk_buff *skb, u32 off, u32 len_diff,
+ 	u8 inner_mac_len = flags >> BPF_ADJ_ROOM_ENCAP_L2_SHIFT;
+ 	bool encap = flags & BPF_F_ADJ_ROOM_ENCAP_L3_MASK;
+ 	u16 mac_len = 0, inner_net = 0, inner_trans = 0;
++	const u8 meta_len = skb_metadata_len(skb);
+ 	unsigned int gso_type = SKB_GSO_DODGY;
+ 	int ret;
+ 
+@@ -3516,7 +3518,15 @@ static int bpf_skb_net_grow(struct sk_buff *skb, u32 off, u32 len_diff,
+ 			return -ENOTSUPP;
+ 	}
+ 
+-	ret = skb_cow_head(skb, len_diff);
++	/*
++	 * The MSS is lowered by len_diff. Leave the least that the stack lets a
++	 * TCP GSO packet have, or gso_segs can overflow.
++	 */
++	if (skb_is_gso(skb) && !(flags & BPF_F_ADJ_ROOM_FIXED_GSO) &&
++	    skb_shinfo(skb)->gso_size < len_diff + TCP_MIN_GSO_SIZE)
++		return -ENOTSUPP;
++
++	ret = skb_cow_head(skb, meta_len + len_diff);
+ 	if (unlikely(ret < 0))
+ 		return ret;
+ 
+@@ -4098,7 +4108,7 @@ BPF_CALL_4(bpf_xdp_load_bytes, struct xdp_buff *, xdp, u32, offset,
+ 	if (!ptr)
+ 		bpf_xdp_copy_buf(xdp, offset, buf, len, false);
+ 	else
+-		memcpy(buf, ptr, len);
++		memmove(buf, ptr, len);
+ 
+ 	return 0;
+ }
+@@ -4130,7 +4140,8 @@ BPF_CALL_4(bpf_xdp_store_bytes, struct xdp_buff *, xdp, u32, offset,
+ 	if (!ptr)
+ 		bpf_xdp_copy_buf(xdp, offset, buf, len, true);
+ 	else
+-		memcpy(ptr, buf, len);
++		/* through a dynptr the source may be an overlapping slice */
++		memmove(ptr, buf, len);
+ 
+ 	return 0;
+ }
+@@ -6652,15 +6663,15 @@ static void bpf_update_srh_state(struct sk_buff *skb)
+ {
+ 	struct seg6_bpf_srh_state *srh_state =
+ 		this_cpu_ptr(&seg6_bpf_srh_states);
+-	int srhoff = 0;
+ 
+-	if (ipv6_find_hdr(skb, &srhoff, IPPROTO_ROUTING, NULL, NULL) < 0) {
+-		srh_state->srh = NULL;
+-	} else {
+-		srh_state->srh = (struct ipv6_sr_hdr *)(skb->data + srhoff);
++	/* Behind a decapsulation this is a header that nobody has looked at */
++	srh_state->srh = seg6_get_srh(skb, 0);
++	if (srh_state->srh) {
+ 		srh_state->hdrlen = srh_state->srh->hdrlen << 3;
+ 		srh_state->valid = true;
+ 	}
++	/* it may have been pulled into the head */
++	bpf_compute_data_pointers(skb);
+ }
+ 
+ BPF_CALL_4(bpf_lwt_seg6_action, struct sk_buff *, skb,
+@@ -6693,9 +6704,14 @@ BPF_CALL_4(bpf_lwt_seg6_action, struct sk_buff *, skb,
+ 
+ 		if (ipv6_find_hdr(skb, &hdroff, IPPROTO_IPV6, NULL, NULL) < 0)
+ 			return -EBADMSG;
+-		if (!pskb_pull(skb, hdroff))
++		/* As long as nothing has been changed, the program goes on */
++		if (!pskb_may_pull(skb, hdroff + sizeof(struct ipv6hdr))) {
++			/* but the head may have moved */
++			bpf_update_srh_state(skb);
+ 			return -EBADMSG;
++		}
+ 
++		__skb_pull(skb, hdroff);
+ 		skb_postpull_rcsum(skb, skb_network_header(skb), hdroff);
+ 		skb_reset_network_header(skb);
+ 		skb_reset_transport_header(skb);
+@@ -6709,8 +6725,8 @@ BPF_CALL_4(bpf_lwt_seg6_action, struct sk_buff *, skb,
+ 			return -EBADMSG;
+ 		err = bpf_push_seg6_encap(skb, BPF_LWT_ENCAP_SEG6_INLINE,
+ 					  param, param_len);
+-		if (!err)
+-			bpf_update_srh_state(skb);
++		/* The header can be in place although err says otherwise */
++		bpf_update_srh_state(skb);
+ 
+ 		return err;
+ 	case SEG6_LOCAL_ACTION_END_B6_ENCAP:
+@@ -6718,8 +6734,8 @@ BPF_CALL_4(bpf_lwt_seg6_action, struct sk_buff *, skb,
+ 			return -EBADMSG;
+ 		err = bpf_push_seg6_encap(skb, BPF_LWT_ENCAP_SEG6,
+ 					  param, param_len);
+-		if (!err)
+-			bpf_update_srh_state(skb);
++		/* The header can be in place although err says otherwise */
++		bpf_update_srh_state(skb);
+ 
+ 		return err;
+ 	default:
+@@ -7247,8 +7263,8 @@ bool bpf_tcp_sock_is_valid_access(int off, int size, enum bpf_access_type type,
+ 		return false;
+ 
+ 	switch (off) {
+-	case offsetof(struct bpf_tcp_sock, bytes_received):
+-	case offsetof(struct bpf_tcp_sock, bytes_acked):
++	case bpf_ctx_range(struct bpf_tcp_sock, bytes_received):
++	case bpf_ctx_range(struct bpf_tcp_sock, bytes_acked):
+ 		return size == sizeof(__u64);
+ 	default:
+ 		return size == sizeof(__u32);
+diff --git a/net/core/gro.c b/net/core/gro.c
+index 867611d..09571cc 100644
+--- a/net/core/gro.c
++++ b/net/core/gro.c
+@@ -501,9 +501,10 @@ static enum gro_result dev_gro_receive(struct gro_node *gro,
+ 	NAPI_GRO_CB(skb)->count = 1;
+ 	if (unlikely(skb_is_gso(skb))) {
+ 		NAPI_GRO_CB(skb)->count = skb_shinfo(skb)->gso_segs;
+-		/* Only support TCP and non DODGY users. */
++		/* Only support TCP and non DODGY users, with a sane gso_segs. */
+ 		if (!skb_is_gso_tcp(skb) ||
+-		    (skb_shinfo(skb)->gso_type & SKB_GSO_DODGY))
++		    (skb_shinfo(skb)->gso_type & SKB_GSO_DODGY) ||
++		    !NAPI_GRO_CB(skb)->count)
+ 			NAPI_GRO_CB(skb)->flush = 1;
+ 	}
+ 
+diff --git a/net/core/lwtunnel.c b/net/core/lwtunnel.c
+index f9d76d8..b01a395 100644
+--- a/net/core/lwtunnel.c
++++ b/net/core/lwtunnel.c
+@@ -350,6 +350,8 @@ int lwtunnel_output(struct net *net, struct sock *sk, struct sk_buff *skb)
+ 	rcu_read_lock();
+ 	ops = rcu_dereference(lwtun_encaps[lwtstate->type]);
+ 	if (likely(ops && ops->output)) {
++		/* Encap pushes outer headers over the metadata; drop it. */
++		skb_metadata_clear(skb);
+ 		dev_xmit_recursion_inc();
+ 		ret = ops->output(net, sk, skb);
+ 		dev_xmit_recursion_dec();
+@@ -404,6 +406,8 @@ int lwtunnel_xmit(struct sk_buff *skb)
+ 	rcu_read_lock();
+ 	ops = rcu_dereference(lwtun_encaps[lwtstate->type]);
+ 	if (likely(ops && ops->xmit)) {
++		/* Encap pushes outer headers over the metadata; drop it. */
++		skb_metadata_clear(skb);
+ 		dev_xmit_recursion_inc();
+ 		ret = ops->xmit(skb);
+ 		dev_xmit_recursion_dec();
+@@ -455,6 +459,8 @@ int lwtunnel_input(struct sk_buff *skb)
+ 	rcu_read_lock();
+ 	ops = rcu_dereference(lwtun_encaps[lwtstate->type]);
+ 	if (likely(ops && ops->input)) {
++		/* Encap pushes outer headers over the metadata; drop it. */
++		skb_metadata_clear(skb);
+ 		dev_xmit_recursion_inc();
+ 		ret = ops->input(skb);
+ 		dev_xmit_recursion_dec();
+diff --git a/net/core/netdev-genl.c b/net/core/netdev-genl.c
+index 470fabb..06e0f8f 100644
+--- a/net/core/netdev-genl.c
++++ b/net/core/netdev-genl.c
+@@ -1165,6 +1165,12 @@ static int netdev_genl_netdevice_event(struct notifier_block *nb,
+ 		netdev_unlock_full_to_ops(netdev);
+ 		break;
+ 	case NETDEV_UNREGISTER:
++		/* netdev_wait_allrefs_any() rebroadcasts NETDEV_UNREGISTER
++		 * while waiting for the last references to be dropped; the
++		 * netns may already be torn down by then. Notify only once.
++		 */
++		if (READ_ONCE(netdev->reg_state) == NETREG_UNREGISTERED)
++			break;
+ 		netdev_lock(netdev);
+ 		netdev_genl_dev_notify(netdev, NETDEV_CMD_DEV_DEL_NTF);
+ 		netdev_unlock(netdev);
+diff --git a/net/core/skbuff.c b/net/core/skbuff.c
+index 207b196..828defa 100644
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -4643,10 +4643,13 @@ struct sk_buff *skb_segment_list(struct sk_buff *skb,
+ 		else
+ 			tail->next = nskb;
+ 
+-		if (unlikely(err)) {
+-			nskb->next = list_skb;
++		/* nskb may be a clone with a NULL ->next: keep the remaining
++		 * members linked so that err_linearize frees them.
++		 */
++		nskb->next = list_skb;
++
++		if (unlikely(err))
+ 			goto err_linearize;
+-		}
+ 
+ 		tail = nskb;
+ 
+diff --git a/net/core/sock.c b/net/core/sock.c
+index 9f185eb..2007363 100644
+--- a/net/core/sock.c
++++ b/net/core/sock.c
+@@ -777,6 +777,7 @@ bool sk_mc_loop(const struct sock *sk)
+ {
+ 	if (dev_recursion_level())
+ 		return false;
++	sk = sk_const_to_full_sk(sk);
+ 	if (!sk)
+ 		return true;
+ 	/* IPV6_ADDRFORM can change sk->sk_family under us. */
+diff --git a/net/ipv4/devinet.c b/net/ipv4/devinet.c
+index 942a887..5374aa7 100644
+--- a/net/ipv4/devinet.c
++++ b/net/ipv4/devinet.c
+@@ -2278,8 +2278,8 @@ static int inet_netconf_get_devconf(struct sk_buff *in_skb,
+ 	struct net *net = sock_net(in_skb->sk);
+ 	struct nlattr *tb[NETCONFA_MAX + 1];
+ 	const struct ipv4_devconf *devconf;
+-	struct in_device *in_dev = NULL;
+-	struct net_device *dev = NULL;
++	struct in_device *in_dev;
++	struct net_device *dev;
+ 	struct sk_buff *skb;
+ 	int ifindex;
+ 	int err;
+@@ -2291,7 +2291,13 @@ static int inet_netconf_get_devconf(struct sk_buff *in_skb,
+ 	if (!tb[NETCONFA_IFINDEX])
+ 		return -EINVAL;
+ 
++	skb = nlmsg_new(inet_netconf_msgsize_devconf(NETCONFA_ALL), GFP_KERNEL);
++	if (!skb)
++		return -ENOBUFS;
++
+ 	ifindex = nla_get_s32(tb[NETCONFA_IFINDEX]);
++
++	rcu_read_lock();
+ 	switch (ifindex) {
+ 	case NETCONFA_IFINDEX_ALL:
+ 		devconf = net->ipv4.devconf_all;
+@@ -2301,36 +2307,29 @@ static int inet_netconf_get_devconf(struct sk_buff *in_skb,
+ 		break;
+ 	default:
+ 		err = -ENODEV;
+-		dev = dev_get_by_index(net, ifindex);
+-		if (dev)
+-			in_dev = in_dev_get(dev);
++		dev = dev_get_by_index_rcu(net, ifindex);
++		if (!dev)
++			goto out_unlock;
++		in_dev = __in_dev_get_rcu(dev);
+ 		if (!in_dev)
+-			goto errout;
++			goto out_unlock;
+ 		devconf = &in_dev->cnf;
+ 		break;
+ 	}
+ 
+-	err = -ENOBUFS;
+-	skb = nlmsg_new(inet_netconf_msgsize_devconf(NETCONFA_ALL), GFP_KERNEL);
+-	if (!skb)
+-		goto errout;
+-
+ 	err = inet_netconf_fill_devconf(skb, ifindex, devconf,
+ 					NETLINK_CB(in_skb).portid,
+ 					nlh->nlmsg_seq, RTM_NEWNETCONF, 0,
+ 					NETCONFA_ALL);
++out_unlock:
++	rcu_read_unlock();
+ 	if (err < 0) {
+ 		/* -EMSGSIZE implies BUG in inet_netconf_msgsize_devconf() */
+ 		WARN_ON(err == -EMSGSIZE);
+ 		kfree_skb(skb);
+-		goto errout;
++		return err;
+ 	}
+-	err = rtnl_unicast(skb, net, NETLINK_CB(in_skb).portid);
+-errout:
+-	if (in_dev)
+-		in_dev_put(in_dev);
+-	dev_put(dev);
+-	return err;
++	return rtnl_unicast(skb, net, NETLINK_CB(in_skb).portid);
+ }
+ 
+ static int inet_netconf_dump_devconf(struct sk_buff *skb,
+diff --git a/net/ipv4/gre_offload.c b/net/ipv4/gre_offload.c
+index 5028c72..c812978 100644
+--- a/net/ipv4/gre_offload.c
++++ b/net/ipv4/gre_offload.c
+@@ -242,7 +242,7 @@ static int gre_gro_complete(struct sk_buff *skb, int nhoff)
+ 	__be16 type;
+ 
+ 	skb->encapsulation = 1;
+-	skb_shinfo(skb)->gso_type = SKB_GSO_GRE;
++	skb_shinfo(skb)->gso_type |= SKB_GSO_GRE;
+ 
+ 	type = greh->protocol;
+ 	if (greh->flags & GRE_KEY)
+diff --git a/net/ipv4/inet_connection_sock.c b/net/ipv4/inet_connection_sock.c
+index f07f9ca..a6396ca 100644
+--- a/net/ipv4/inet_connection_sock.c
++++ b/net/ipv4/inet_connection_sock.c
+@@ -446,7 +446,8 @@ void inet_csk_update_fastreuse(const struct sock *sk,
+ {
+ 	bool reuse = sk->sk_reuse && sk->sk_state != TCP_LISTEN;
+ 
+-	if (hlist_empty(&tb->bhash2)) {
++	if (hlist_is_singular_node(&tb2->bhash_node, &tb->bhash2) &&
++	    hlist_empty(&tb2->owners)) {
+ 		tb->fastreuse = reuse;
+ 		if (sk->sk_reuseport) {
+ 			tb->fastreuseport = FASTREUSEPORT_ANY;
+diff --git a/net/ipv4/ipmr.c b/net/ipv4/ipmr.c
+index ca9eaee..d297ca5 100644
+--- a/net/ipv4/ipmr.c
++++ b/net/ipv4/ipmr.c
+@@ -528,6 +528,11 @@ static netdev_tx_t reg_vif_xmit(struct sk_buff *skb, struct net_device *dev)
+ 	DEV_STATS_INC(dev, tx_packets);
+ 	rcu_read_lock();
+ 
++	/* skb->cb[] holds qdisc/tc state at this point, not IPCB.
++	 * ipmr_cache_report() reads it as IPCB to build IP_PKTINFO.
++	 */
++	memset(IPCB(skb), 0, sizeof(*IPCB(skb)));
++
+ 	/* Pairs with WRITE_ONCE() in vif_add() and vif_delete() */
+ 	ipmr_cache_report(mrt, skb, READ_ONCE(mrt->mroute_reg_vif_num),
+ 			  IGMPMSG_WHOLEPKT);
+diff --git a/net/ipv4/syncookies.c b/net/ipv4/syncookies.c
+index b5f0a65..b92bf4a 100644
+--- a/net/ipv4/syncookies.c
++++ b/net/ipv4/syncookies.c
+@@ -404,12 +404,12 @@ static struct request_sock *cookie_tcp_check(struct net *net, struct sock *sk,
+  */
+ struct sock *cookie_v4_check(struct sock *sk, struct sk_buff *skb)
+ {
+-	struct ip_options *opt = &TCP_SKB_CB(skb)->header.h4.opt;
+ 	const struct tcphdr *th = tcp_hdr(skb);
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 	struct inet_request_sock *ireq;
+ 	struct net *net = sock_net(sk);
+ 	struct tcp_request_sock *treq;
++	struct ip_options_rcu *opt;
+ 	struct request_sock *req;
+ 	struct sock *ret = sk;
+ 	struct flowi4 fl4;
+@@ -449,6 +449,8 @@ struct sock *cookie_v4_check(struct sock *sk, struct sk_buff *skb)
+ 		SKB_DR_SET(reason, SECURITY_HOOK);
+ 		goto out_free;
+ 	}
++	/* Load ireq->ireq_opt after the LSM hook, which can replace it. */
++	opt = rcu_dereference_protected(ireq->ireq_opt, true);
+ 
+ 	tcp_ao_syncookie(sk, skb, req, AF_INET);
+ 
+@@ -461,7 +463,7 @@ struct sock *cookie_v4_check(struct sock *sk, struct sk_buff *skb)
+ 	flowi4_init_output(&fl4, ireq->ir_iif, ireq->ir_mark,
+ 			   ip_sock_rt_tos(sk), ip_sock_rt_scope(sk),
+ 			   IPPROTO_TCP, inet_sk_flowi_flags(sk),
+-			   opt->srr ? opt->faddr : ireq->ir_rmt_addr,
++			   (opt && opt->opt.srr) ? opt->opt.faddr : ireq->ir_rmt_addr,
+ 			   ireq->ir_loc_addr, th->source, th->dest,
+ 			   sk_uid(sk));
+ 	security_req_classify_flow(req, flowi4_to_flowi_common(&fl4));
+@@ -470,6 +472,12 @@ struct sock *cookie_v4_check(struct sock *sk, struct sk_buff *skb)
+ 		SKB_DR_SET(reason, IP_OUTNOROUTES);
+ 		goto out_free;
+ 	}
++	/* Same check as in inet_csk_route_req(). */
++	if (opt && opt->opt.is_strictroute && rt->rt_uses_gateway) {
++		ip_rt_put(rt);
++		SKB_DR_SET(reason, IP_OUTNOROUTES);
++		goto out_free;
++	}
+ 
+ 	/* Try to redo what tcp_v4_send_synack did. */
+ 	req->rsk_window_clamp = READ_ONCE(tp->window_clamp) ? :
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+index 4522aa7..bb86fa6 100644
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -5025,6 +5025,8 @@ EXPORT_SYMBOL_GPL(tcp_done);
+ int tcp_abort(struct sock *sk, int err)
+ {
+ 	int state = inet_sk_state_load(sk);
++	bool listener = false;
++	int ret = 0;
+ 
+ 	if (state == TCP_NEW_SYN_RECV) {
+ 		struct request_sock *req = inet_reqsk(sk);
+@@ -5059,22 +5061,32 @@ int tcp_abort(struct sock *sk, int err)
+ 	if (sk->sk_state == TCP_LISTEN) {
+ 		tcp_set_state(sk, TCP_CLOSE);
+ 		inet_csk_listen_stop(sk);
++		listener = true;
+ 	}
+ 
+ 	/* Don't race with BH socket closes such as inet_csk_listen_stop. */
+ 	local_bh_disable();
+ 	bh_lock_sock(sk);
+ 
++	/* An unaccepted child might have been closed by
++	 * inet_csk_listen_stop() while we were not holding its BH lock.
++	 */
++	if (!listener && sk->sk_state == TCP_CLOSE) {
++		ret = -ENOENT;
++		goto out;
++	}
++
+ 	if (tcp_need_reset(sk->sk_state))
+ 		tcp_send_active_reset(sk, GFP_ATOMIC,
+ 				      SK_RST_REASON_TCP_STATE);
+ 	tcp_done_with_error(sk, err);
+ 
++out:
+ 	bh_unlock_sock(sk);
+ 	local_bh_enable();
+ 	if (!has_current_bpf_ctx())
+ 		release_sock(sk);
+-	return 0;
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(tcp_abort);
+ 
+diff --git a/net/ipv4/tcp_bpf.c b/net/ipv4/tcp_bpf.c
+index d3d6a47..4fecf43 100644
+--- a/net/ipv4/tcp_bpf.c
++++ b/net/ipv4/tcp_bpf.c
+@@ -565,6 +565,7 @@ static int tcp_bpf_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
+ 					       copy);
+ 		if (ret < 0) {
+ 			sk_msg_trim(sk, msg_tx, osize);
++			err = ret;
+ 			goto out_err;
+ 		}
+ 
+diff --git a/net/ipv4/tcp_ipv4.c b/net/ipv4/tcp_ipv4.c
+index 409082a..436e3a0 100644
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -1803,6 +1803,12 @@ struct sock *tcp_v4_syn_recv_sock(const struct sock *sk, struct sk_buff *skb,
+ 	if (READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_reflect_tos))
+ 		newinet->tos = tcp_rsk(req)->syn_tos & ~INET_ECN_MASK;
+ 
++#if IS_ENABLED(CONFIG_IPV6)
++	/* Detach IPv6 state before a route lookup can fail. */
++	if (opt_child_init)
++		opt_child_init(newsk, sk);
++#endif
++
+ 	if (!dst) {
+ 		dst = inet_csk_route_child_sock(sk, newsk, req);
+ 		if (!dst)
+@@ -1812,10 +1818,6 @@ struct sock *tcp_v4_syn_recv_sock(const struct sock *sk, struct sk_buff *skb,
+ 	}
+ 	sk_setup_caps(newsk, dst);
+ 
+-#if IS_ENABLED(CONFIG_IPV6)
+-	if (opt_child_init)
+-		opt_child_init(newsk, sk);
+-#endif
+ 	tcp_ca_openreq_child(newsk, dst);
+ 
+ 	tcp_sync_mss(newsk, dst_mtu(dst));
+diff --git a/net/ipv4/tcp_metrics.c b/net/ipv4/tcp_metrics.c
+index 45b6ecd1..d1bf300 100644
+--- a/net/ipv4/tcp_metrics.c
++++ b/net/ipv4/tcp_metrics.c
+@@ -161,16 +161,26 @@ static void tcpm_check_stamp(struct tcp_metrics_block *tm,
+ 	rcu_dereference_protected(p, lockdep_is_held(&tcp_metrics_lock))
+ 
+ static struct tcp_metrics_block *tcpm_new(struct dst_entry *dst,
++					  struct net *net,
+ 					  struct inetpeer_addr *saddr,
+ 					  struct inetpeer_addr *daddr,
+ 					  unsigned int hash)
+ {
+ 	struct tcp_metrics_block *tm;
+ 	bool reclaim = false;
+-	struct net *net;
+ 
+ 	spin_lock_bh(&tcp_metrics_lock);
+-	net = dst_dev_net_rcu(dst);
++
++	/* Do not add entries to a dismantling netns: they would not be
++	 * flushed again. Callers are in an RCU read-side section, and
++	 * cleanup_net() waits for a grace period after the netns refcount
++	 * reached zero and before tcp_metrics_flush_all(NULL) runs, so an
++	 * entry added after a successful check_net() is seen by the flush.
++	 */
++	if (unlikely(!check_net(net))) {
++		tm = NULL;
++		goto out_unlock;
++	}
+ 
+ 	/* While waiting for the spin-lock the cache might have been populated
+ 	 * with this entry and so we have to check again.
+@@ -273,7 +283,7 @@ static struct tcp_metrics_block *__tcp_get_metrics_req(struct request_sock *req,
+ 		return NULL;
+ 	}
+ 
+-	net = dst_dev_net_rcu(dst);
++	net = sock_net(req_to_sk(req));
+ 	hash ^= net_hash_mix(net);
+ 	hash = hash_32(hash, tcp_metrics_hash_log);
+ 
+@@ -318,7 +328,7 @@ static struct tcp_metrics_block *tcp_get_metrics(struct sock *sk,
+ 	else
+ 		return NULL;
+ 
+-	net = dst_dev_net_rcu(dst);
++	net = sock_net(sk);
+ 	hash ^= net_hash_mix(net);
+ 	hash = hash_32(hash, tcp_metrics_hash_log);
+ 
+@@ -326,7 +336,7 @@ static struct tcp_metrics_block *tcp_get_metrics(struct sock *sk,
+ 	if (tm == TCP_METRICS_RECLAIM_PTR)
+ 		tm = NULL;
+ 	if (!tm && create)
+-		tm = tcpm_new(dst, &saddr, &daddr, hash);
++		tm = tcpm_new(dst, net, &saddr, &daddr, hash);
+ 	else
+ 		tcpm_check_stamp(tm, dst);
+ 
+diff --git a/net/ipv4/tcp_offload.c b/net/ipv4/tcp_offload.c
+index ed4bc32..bf96b08 100644
+--- a/net/ipv4/tcp_offload.c
++++ b/net/ipv4/tcp_offload.c
+@@ -343,14 +343,20 @@ struct sk_buff *tcp_gro_receive(struct list_head *head, struct sk_buff *skb,
+ 
+ 	mss = skb_shinfo(p)->gso_size;
+ 
+-	/* If skb is a GRO packet, make sure its gso_size matches prior packet mss.
++	/* If skb is a GRO packet, make sure its gso_size matches prior packet
++	 * mss, and that its payload is consistent with its gso_segs
++	 * (the last segment can be short).
+ 	 * If it is a single frame, do not aggregate it if its length
+ 	 * is bigger than our mss.
+ 	 */
+-	if (unlikely(skb_is_gso(skb)))
++	if (unlikely(skb_is_gso(skb))) {
++		unsigned int segs = NAPI_GRO_CB(skb)->count;
++
+ 		flush |= (mss != skb_shinfo(skb)->gso_size);
+-	else
++		flush |= len <= (segs - 1) * mss || len > segs * mss;
++	} else {
+ 		flush |= (len - 1) >= mss;
++	}
+ 
+ 	flush |= (ntohl(th2->seq) + skb_gro_len(p)) ^ ntohl(th->seq);
+ 	flush |= skb_cmp_decrypted(p, skb);
+diff --git a/net/ipv6/calipso.c b/net/ipv6/calipso.c
+index 21f6ed1..53ebc3c 100644
+--- a/net/ipv6/calipso.c
++++ b/net/ipv6/calipso.c
+@@ -1429,6 +1429,10 @@ static int calipso_skbuff_delattr(struct sk_buff *skb)
+ 		skb_pull(skb, delta);
+ 		memmove((char *)ip6_hdr + delta, ip6_hdr, size);
+ 		skb_reset_network_header(skb);
++		ip6_hdr = ipv6_hdr(skb);
++		/* BIG TCP packets have payload_len == 0 */
++		if (ip6_hdr->payload_len)
++			be16_add_cpu(&ip6_hdr->payload_len, -delta);
+ 	}
+ 
+ 	return 0;
+diff --git a/net/ipv6/netfilter/nf_conntrack_reasm.c b/net/ipv6/netfilter/nf_conntrack_reasm.c
+index d0db22c..42ae7c4 100644
+--- a/net/ipv6/netfilter/nf_conntrack_reasm.c
++++ b/net/ipv6/netfilter/nf_conntrack_reasm.c
+@@ -400,7 +400,7 @@ find_prev_fhdr(struct sk_buff *skb, u8 *prevhdrp, int *prevhoff, int *fhoff)
+ {
+ 	u8 nexthdr = ipv6_hdr(skb)->nexthdr;
+ 	const int netoff = skb_network_offset(skb);
+-	u8 prev_nhoff = netoff + offsetof(struct ipv6hdr, nexthdr);
++	int prev_nhoff = netoff + offsetof(struct ipv6hdr, nexthdr);
+ 	int start = netoff + sizeof(struct ipv6hdr);
+ 	int len = skb->len - start;
+ 	u8 prevhdr = NEXTHDR_IPV6;
+diff --git a/net/ipv6/route.c b/net/ipv6/route.c
+index 825e322..7b3a0c8 100644
+--- a/net/ipv6/route.c
++++ b/net/ipv6/route.c
+@@ -1498,6 +1498,15 @@ static struct rt6_info *rt6_make_pcpu_route(struct net *net,
+  */
+ static DEFINE_SPINLOCK(rt6_exception_lock);
+ 
++/* Exceptions are accounted to the netns their dst was allocated in.
++ * Unlike dev_net(dst->dev), it does not change when the device moves to
++ * another netns or when dst_dev_put() points the dst to blackhole_netdev.
++ */
++static struct net *rt6_exception_net(const struct rt6_info *rt)
++{
++	return container_of(rt->dst.ops, struct net, ipv6.ip6_dst_ops);
++}
++
+ /* Remove rt6_ex from hash table and free the memory
+  * Caller must hold rt6_exception_lock
+  */
+@@ -1509,7 +1518,7 @@ static void rt6_remove_exception(struct rt6_exception_bucket *bucket,
+ 	if (!bucket || !rt6_ex)
+ 		return;
+ 
+-	net = dev_net(rt6_ex->rt6i->dst.dev);
++	net = rt6_exception_net(rt6_ex->rt6i);
+ 	net->ipv6.rt6_stats->fib_rt_cache--;
+ 
+ 	/* purge completely the exception to allow releasing the held resources:
+@@ -1769,7 +1778,7 @@ static int rt6_insert_exception(struct rt6_info *nrt,
+ 	rt6_ex->stamp = jiffies;
+ 	hlist_add_head_rcu(&rt6_ex->hlist, &bucket->chain);
+ 	bucket->depth++;
+-	net->ipv6.rt6_stats->fib_rt_cache++;
++	rt6_exception_net(nrt)->ipv6.rt6_stats->fib_rt_cache++;
+ 
+ 	/* Randomize max depth to avoid some side channels attacks. */
+ 	max_depth = FIB6_MAX_DEPTH + get_random_u32_below(FIB6_MAX_DEPTH);
+@@ -6413,7 +6422,9 @@ void fib6_info_hw_flags_set(struct net *net, struct fib6_info *f6i,
+ 	if (!fib_notify_on_flag_change)
+ 		return;
+ 
+-	skb = nlmsg_new(rt6_nlmsg_size(f6i), GFP_KERNEL);
++	rcu_read_lock();
++
++	skb = nlmsg_new(rt6_nlmsg_size(f6i), GFP_ATOMIC);
+ 	if (!skb) {
+ 		err = -ENOBUFS;
+ 		goto errout;
+@@ -6428,10 +6439,13 @@ void fib6_info_hw_flags_set(struct net *net, struct fib6_info *f6i,
+ 		goto errout;
+ 	}
+ 
++	rcu_read_unlock();
++
+ 	rtnl_notify(skb, net, 0, RTNLGRP_IPV6_ROUTE, NULL, GFP_KERNEL);
+ 	return;
+ 
+ errout:
++	rcu_read_unlock();
+ 	rtnl_set_sk_err(net, RTNLGRP_IPV6_ROUTE, err);
+ }
+ EXPORT_SYMBOL(fib6_info_hw_flags_set);
+diff --git a/net/mptcp/options.c b/net/mptcp/options.c
+index 43df429..781d058 100644
+--- a/net/mptcp/options.c
++++ b/net/mptcp/options.c
+@@ -117,8 +117,11 @@ static void mptcp_parse_option(const struct sk_buff *skb,
+ 			ptr += 2;
+ 		}
+ 		pr_debug("MP_CAPABLE version=%x, flags=%x, optlen=%d sndr=%llu, rcvr=%llu len=%d csum=%u\n",
+-			 version, flags, opsize, mp_opt->sndr_key,
+-			 mp_opt->rcvr_key, mp_opt->data_len, mp_opt->csum);
++			 version, flags, opsize,
++			 opsize >= TCPOLEN_MPTCP_MPC_SYNACK ? mp_opt->sndr_key : 0,
++			 opsize >= TCPOLEN_MPTCP_MPC_ACK ? mp_opt->rcvr_key : 0,
++			 opsize >= TCPOLEN_MPTCP_MPC_ACK_DATA ? mp_opt->data_len : 0,
++			 opsize == TCPOLEN_MPTCP_MPC_ACK_DATA_CSUM ? mp_opt->csum : 0);
+ 		break;
+ 
+ 	case MPTCPOPT_MP_JOIN:
+@@ -228,7 +231,7 @@ static void mptcp_parse_option(const struct sk_buff *skb,
+ 			pr_debug("data_seq=%llu subflow_seq=%u data_len=%u csum=%d:%u\n",
+ 				 mp_opt->data_seq, mp_opt->subflow_seq,
+ 				 mp_opt->data_len, !!(mp_opt->suboptions & OPTION_MPTCP_CSUMREQD),
+-				 mp_opt->csum);
++				 (mp_opt->suboptions & OPTION_MPTCP_CSUMREQD) ? mp_opt->csum : 0);
+ 		}
+ 
+ 		break;
+@@ -570,7 +573,6 @@ static bool mptcp_established_options_dss(struct sock *sk, struct sk_buff *skb,
+ 	struct mptcp_ext *mpext;
+ 	unsigned int ack_size;
+ 	bool ret = false;
+-	u64 ack_seq;
+ 
+ 	opts->csum_reqd = READ_ONCE(msk->csum_enabled);
+ 	mpext = skb ? mptcp_get_ext(skb) : NULL;
+@@ -601,14 +603,11 @@ static bool mptcp_established_options_dss(struct sock *sk, struct sk_buff *skb,
+ 		return ret;
+ 	}
+ 
+-	ack_seq = READ_ONCE(msk->ack_seq);
+ 	if (READ_ONCE(msk->use_64bit_ack)) {
+ 		ack_size = TCPOLEN_MPTCP_DSS_ACK64;
+-		opts->ext_copy.data_ack = ack_seq;
+ 		opts->ext_copy.ack64 = 1;
+ 	} else {
+ 		ack_size = TCPOLEN_MPTCP_DSS_ACK32;
+-		opts->ext_copy.data_ack32 = (uint32_t)ack_seq;
+ 		opts->ext_copy.ack64 = 0;
+ 	}
+ 	opts->ext_copy.use_ack = 1;
+@@ -1296,19 +1295,14 @@ bool mptcp_incoming_options(struct sock *sk, struct sk_buff *skb)
+ 	return true;
+ }
+ 
+-static void mptcp_set_rwin(struct tcp_sock *tp, struct tcphdr *th)
++static u64 mptcp_set_rwin(struct mptcp_sock *msk, struct tcp_sock *tp,
++			  struct tcphdr *th, u64 ack_seq)
+ {
+ 	const struct sock *ssk = (const struct sock *)tp;
+-	struct mptcp_subflow_context *subflow;
+-	u64 ack_seq, rcv_wnd_old, rcv_wnd_new;
+-	struct mptcp_sock *msk;
++	u64 rcv_wnd_old, rcv_wnd_new;
+ 	u32 new_win;
+ 	u64 win;
+ 
+-	subflow = mptcp_subflow_ctx(ssk);
+-	msk = mptcp_sk(subflow->conn);
+-
+-	ack_seq = READ_ONCE(msk->ack_seq);
+ 	rcv_wnd_new = ack_seq + tp->rcv_wnd;
+ 
+ 	rcv_wnd_old = atomic64_read(&msk->rcv_wnd_sent);
+@@ -1360,7 +1354,7 @@ static void mptcp_set_rwin(struct tcp_sock *tp, struct tcphdr *th)
+ 
+ update_wspace:
+ 	WRITE_ONCE(msk->old_wspace, tp->rcv_wnd);
+-	subflow->rcv_wnd_sent = rcv_wnd_new;
++	return rcv_wnd_new;
+ }
+ 
+ static void mptcp_track_rwin(struct tcp_sock *tp)
+@@ -1472,13 +1466,25 @@ void mptcp_write_options(struct tcphdr *th, __be32 *ptr, struct tcp_sock *tp,
+ 		*ptr++ = mptcp_option(MPTCPOPT_DSS, len, 0, flags);
+ 
+ 		if (mpext->use_ack) {
++			struct mptcp_sock *msk;
++			u64 ack_seq;
++
++			/* DSS option is set only by mptcp_established_options,
++			 * the caller is __tcp_transmit_skb() and ssk is always
++			 * not NULL.
++			 */
++			subflow = mptcp_subflow_ctx(ssk);
++			msk = mptcp_sk(subflow->conn);
++			ack_seq = READ_ONCE(msk->ack_seq);
+ 			if (mpext->ack64) {
+-				put_unaligned_be64(mpext->data_ack, ptr);
++				put_unaligned_be64(ack_seq, ptr);
+ 				ptr += 2;
+ 			} else {
+-				put_unaligned_be32(mpext->data_ack32, ptr);
++				put_unaligned_be32(ack_seq, ptr);
+ 				ptr += 1;
+ 			}
++			subflow->rcv_wnd_sent = mptcp_set_rwin(msk, tp, th,
++							       ack_seq);
+ 		}
+ 
+ 		if (mpext->use_map) {
+@@ -1706,9 +1712,6 @@ void mptcp_write_options(struct tcphdr *th, __be32 *ptr, struct tcp_sock *tp,
+ 			i += 4;
+ 		}
+ 	}
+-
+-	if (tp)
+-		mptcp_set_rwin(tp, th);
+ }
+ 
+ __be32 mptcp_get_reset_option(const struct sk_buff *skb)
+diff --git a/net/mptcp/pm_userspace.c b/net/mptcp/pm_userspace.c
+index 8cbc192..0d3a95e 100644
+--- a/net/mptcp/pm_userspace.c
++++ b/net/mptcp/pm_userspace.c
+@@ -408,19 +408,21 @@ int mptcp_pm_nl_subflow_create_doit(struct sk_buff *skb, struct genl_info *info)
+ 	local.flags = entry.flags;
+ 	local.ifindex = entry.ifindex;
+ 
++	spin_lock_bh(&msk->pm.lock);
++	msk->pm.extra_subflows++;
++	spin_unlock_bh(&msk->pm.lock);
++
+ 	lock_sock(sk);
+ 	err = __mptcp_subflow_connect(sk, &local, &addr_r);
+ 	release_sock(sk);
+ 
+-	if (err)
++	if (err) {
+ 		GENL_SET_ERR_MSG_FMT(info, "connect error: %d", err);
+ 
+-	spin_lock_bh(&msk->pm.lock);
+-	if (err)
++		spin_lock_bh(&msk->pm.lock);
+ 		mptcp_userspace_pm_delete_local_addr(msk, &entry);
+-	else
+-		msk->pm.extra_subflows++;
+-	spin_unlock_bh(&msk->pm.lock);
++		spin_unlock_bh(&msk->pm.lock);
++	}
+ 
+  create_err:
+ 	sock_put(sk);
+diff --git a/net/mptcp/protocol.c b/net/mptcp/protocol.c
+index 1dbe6c8..4883dba 100644
+--- a/net/mptcp/protocol.c
++++ b/net/mptcp/protocol.c
+@@ -854,10 +854,10 @@ void mptcp_data_ready(struct sock *sk, struct sock *ssk)
+ 	struct mptcp_subflow_context *subflow = mptcp_subflow_ctx(ssk);
+ 
+ 	/* The peer can send data while we are shutting down this
+-	 * subflow at msk destruction time, but we must avoid enqueuing
++	 * subflow at subflow destruction time, but we must avoid enqueuing
+ 	 * more data to the msk receive queue
+ 	 */
+-	if (unlikely(subflow->disposable))
++	if (unlikely(subflow->closing))
+ 		return;
+ 
+ 	mptcp_data_lock(sk);
+@@ -2455,6 +2455,13 @@ static void __mptcp_close_ssk(struct sock *sk, struct sock *ssk,
+ 	struct mptcp_sock *msk = mptcp_sk(sk);
+ 	bool dispose_it, need_push = false;
+ 
++	/* Do not pass RX data to the msk, even if the subflow socket is not
++	 * going to be freed (i.e. even for the first subflow on graceful
++	 * subflow close.
++	 */
++	lock_sock_nested(ssk, SINGLE_DEPTH_NESTING);
++	subflow->closing = 1;
++
+ 	/* If the first subflow moved to a close state before accept, e.g. due
+ 	 * to an incoming reset or listener shutdown, the subflow socket is
+ 	 * already deleted by inet_child_forget() and the mptcp socket can't
+@@ -2465,7 +2472,6 @@ static void __mptcp_close_ssk(struct sock *sk, struct sock *ssk,
+ 		/* ensure later check in mptcp_worker() will dispose the msk */
+ 		sock_set_flag(sk, SOCK_DEAD);
+ 		mptcp_set_close_tout(sk, tcp_jiffies32 - (mptcp_close_timeout(sk) + 1));
+-		lock_sock_nested(ssk, SINGLE_DEPTH_NESTING);
+ 		mptcp_subflow_drop_ctx(ssk);
+ 		goto out_release;
+ 	}
+@@ -2474,8 +2480,6 @@ static void __mptcp_close_ssk(struct sock *sk, struct sock *ssk,
+ 	if (dispose_it)
+ 		list_del(&subflow->node);
+ 
+-	lock_sock_nested(ssk, SINGLE_DEPTH_NESTING);
+-
+ 	if (subflow->send_fastclose && ssk->sk_state != TCP_CLOSE)
+ 		tcp_set_state(ssk, TCP_CLOSE);
+ 
+@@ -2734,6 +2738,10 @@ static void __mptcp_retrans(struct sock *sk)
+ 	msk->bytes_retrans += len;
+ 	dfrag->already_sent = max(dfrag->already_sent, len);
+ 
++	/* With csum enabled retransmission can send new data. */
++	if (after64(dfrag->already_sent + dfrag->data_seq, msk->snd_nxt))
++		WRITE_ONCE(msk->snd_nxt, dfrag->already_sent + dfrag->data_seq);
++
+ reset_timer:
+ 	mptcp_check_and_set_pending(sk);
+ 
+diff --git a/net/mptcp/protocol.h b/net/mptcp/protocol.h
+index 5a03c88..feacb1f 100644
+--- a/net/mptcp/protocol.h
++++ b/net/mptcp/protocol.h
+@@ -537,12 +537,13 @@ struct mptcp_subflow_context {
+ 		send_infinite_map : 1,
+ 		remote_key_valid : 1,        /* received the peer key from */
+ 		disposable : 1,	    /* ctx can be free at ulp release time */
++		closing : 1,	    /* must not pass rx data to msk anymore */
+ 		stale : 1,	    /* unable to snd/rcv data, do not use for xmit */
+ 		valid_csum_seen : 1,        /* at least one csum validated */
+ 		is_mptfo : 1,	    /* subflow is doing TFO */
+ 		close_event_done : 1,       /* has done the post-closed part */
+ 		mpc_drop : 1,	    /* the MPC option has been dropped in a rtx */
+-		__unused : 9;
++		__unused : 8;
+ 	bool	data_avail;
+ 	bool	scheduled;
+ 	bool	pm_listener;	    /* a listener managed by the kernel PM? */
+diff --git a/net/mptcp/sockopt.c b/net/mptcp/sockopt.c
+index de12b3c..5a2a284 100644
+--- a/net/mptcp/sockopt.c
++++ b/net/mptcp/sockopt.c
+@@ -235,15 +235,19 @@ static int mptcp_setsockopt_sol_socket_timestamping(struct mptcp_sock *msk,
+ 
+ 	mptcp_for_each_subflow(msk, subflow) {
+ 		struct sock *ssk = mptcp_subflow_tcp_sock(subflow);
++		int err;
+ 
+ 		lock_sock(ssk);
+-		sock_set_timestamping(ssk, optname, timestamping);
++		err = sock_set_timestamping(ssk, optname, timestamping);
+ 		release_sock(ssk);
++
++		if (err < 0 && ret == 0)
++			ret = err;
+ 	}
+ 
+ 	release_sock(sk);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int mptcp_setsockopt_sol_socket_linger(struct mptcp_sock *msk, sockptr_t optval,
+diff --git a/net/netfilter/nf_conntrack_core.c b/net/netfilter/nf_conntrack_core.c
+index 344f882..cb857f1 100644
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -2511,6 +2511,11 @@ void nf_conntrack_cleanup_net_list(struct list_head *net_exit_list)
+ 		goto i_see_dead_people;
+ 	}
+ 
++	/* must wait for current scan loop, worker also looks at
++	 * struct nf_conntrack_net, which is about to be free'd.
++	 */
++	flush_work(&conntrack_gc_work.dwork.work);
++
+ 	list_for_each_entry(net, net_exit_list, exit_list) {
+ 		nf_conntrack_ecache_pernet_fini(net);
+ 		nf_conntrack_expect_pernet_fini(net);
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index 8cd4cf7..d7a4d05 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -150,14 +150,14 @@ static void nf_flow_tuple_encap(struct sk_buff *skb,
+ 	int i = 0;
+ 
+ 	if (skb_vlan_tag_present(skb)) {
+-		tuple->encap[i].id = skb_vlan_tag_get(skb);
++		tuple->encap[i].id = skb_vlan_tag_get_id(skb);
+ 		tuple->encap[i].proto = skb->vlan_proto;
+ 		i++;
+ 	}
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
+ 		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		tuple->encap[i].id = ntohs(veth->h_vlan_TCI);
++		tuple->encap[i].id = ntohs(veth->h_vlan_TCI) & VLAN_VID_MASK;
+ 		tuple->encap[i].proto = skb->protocol;
+ 		break;
+ 	case htons(ETH_P_PPP_SES):
+diff --git a/net/netfilter/nft_compat.c b/net/netfilter/nft_compat.c
+index 08f6203..03a6092 100644
+--- a/net/netfilter/nft_compat.c
++++ b/net/netfilter/nft_compat.c
+@@ -14,6 +14,7 @@
+ #include <linux/netfilter/nf_tables.h>
+ #include <linux/netfilter/nf_tables_compat.h>
+ #include <linux/netfilter/x_tables.h>
++#include <linux/netfilter_ipv4.h>
+ #include <linux/netfilter_ipv4/ip_tables.h>
+ #include <linux/netfilter_ipv6/ip6_tables.h>
+ #include <linux/netfilter_bridge/ebtables.h>
+@@ -45,6 +46,20 @@ static int nft_compat_chain_validate_dependency(const struct nft_ctx *ctx,
+ 			type = NFT_CHAIN_T_NAT;
+ 		if (basechain->type->type != type)
+ 			return -EINVAL;
++	} else if (strcmp(tablename, "raw") == 0) {
++		/* iptables-nft emulates the legacy raw table, which only
++		 * ever has prerouting/output chains at this exact priority.
++		 */
++		if (ctx->family != NFPROTO_IPV4 &&
++		    ctx->family != NFPROTO_IPV6)
++			return -EINVAL;
++
++		if (basechain->ops.hooknum != NF_INET_PRE_ROUTING &&
++		    basechain->ops.hooknum != NF_INET_LOCAL_OUT)
++			return -EINVAL;
++
++		if (basechain->ops.priority != NF_IP_PRI_RAW)
++			return -EINVAL;
+ 	}
+ 
+ 	return 0;
+diff --git a/net/netfilter/nft_set_rbtree.c b/net/netfilter/nft_set_rbtree.c
+index 154bf27..f05d080 100644
+--- a/net/netfilter/nft_set_rbtree.c
++++ b/net/netfilter/nft_set_rbtree.c
+@@ -1092,7 +1092,8 @@ static void nft_rbtree_commit(struct nft_set *set)
+ 		 * representation. Use next start element to complete this
+ 		 * interval.
+ 		 */
+-		if (nft_rbtree_interval_start(rbe) &&
++		if (nft_set_is_anonymous(set) &&
++		    nft_rbtree_interval_start(rbe) &&
+ 		    nft_rbtree_interval_start(prev_rbe) &&
+ 		    priv->array_next->intervals[num_intervals].from)
+ 			priv->array_next->intervals[num_intervals++].to = &prev_rbe->ext;
+diff --git a/net/netfilter/xt_dccp.c b/net/netfilter/xt_dccp.c
+index 037ab93..bab2fd6 100644
+--- a/net/netfilter/xt_dccp.c
++++ b/net/netfilter/xt_dccp.c
+@@ -62,7 +62,7 @@ dccp_find_option(u_int8_t option,
+ 			return true;
+ 		}
+ 
+-		if (op[i] < 2 || i == optlen - 1)
++		if (op[i] <= DCCPO_MAX_RESERVED || i == optlen - 1)
+ 			i++;
+ 		else
+ 			i += op[i + 1] ? : 1;
+diff --git a/net/sched/act_api.c b/net/sched/act_api.c
+index e1ab0fa..52b4d73 100644
+--- a/net/sched/act_api.c
++++ b/net/sched/act_api.c
+@@ -1533,6 +1533,9 @@ int tcf_action_init(struct net *net, struct tcf_proto *tp, struct nlattr *nla,
+ 					err = -EINVAL;
+ 					goto err;
+ 				}
++				/* Other filters share an existing action */
++				if (init_res[i - 1] != ACT_P_CREATED)
++					continue;
+ 				if (skip_sw)
+ 					act->tcfa_flags |= TCA_ACT_FLAGS_SKIP_SW;
+ 				if (skip_hw)
+@@ -2009,7 +2012,7 @@ static int
+ tca_action_gd(struct net *net, struct nlattr *nla, struct nlmsghdr *n,
+ 	      u32 portid, int event, struct netlink_ext_ack *extack)
+ {
+-	int i, ret;
++	int i, j, ret;
+ 	struct nlattr *tb[TCA_ACT_MAX_PRIO + 1];
+ 	struct tc_action *act;
+ 	size_t attr_size = 0;
+@@ -2034,6 +2037,25 @@ tca_action_gd(struct net *net, struct nlattr *nla, struct nlmsghdr *n,
+ 			ret = PTR_ERR(act);
+ 			goto err;
+ 		}
++
++		/* A delete consumes two references per slot (tcf_action_put()
++		 * and tcf_idr_delete_index()) but each entry takes one, so a
++		 * repeated action would hit zero mid-walk.  GET balances its
++		 * own references and keeps accepting duplicates.
++		 */
++		if (event == RTM_DELACTION) {
++			for (j = 0; j < i - 1; j++) {
++				if (actions[j] != act)
++					continue;
++
++				tcf_action_put(act);
++				NL_SET_ERR_MSG(extack,
++					       "Duplicate TC action in a delete batch");
++				ret = -EINVAL;
++				goto err;
++			}
++		}
++
+ 		attr_size += tcf_action_fill_size(act);
+ 		actions[i - 1] = act;
+ 	}
+diff --git a/net/sched/sch_etf.c b/net/sched/sch_etf.c
+index c74d778..c4bf7dc 100644
+--- a/net/sched/sch_etf.c
++++ b/net/sched/sch_etf.c
+@@ -147,6 +147,7 @@ static void report_sock_error(struct sk_buff *skb, u32 err, u8 code)
+ 		return;
+ 
+ 	serr = SKB_EXT_ERR(clone);
++	memset(serr, 0, sizeof(*serr));
+ 	serr->ee.ee_errno = err;
+ 	serr->ee.ee_origin = SO_EE_ORIGIN_TXTIME;
+ 	serr->ee.ee_type = 0;
+diff --git a/net/sched/sch_gred.c b/net/sched/sch_gred.c
+index 532fde5..5e5b859 100644
+--- a/net/sched/sch_gred.c
++++ b/net/sched/sch_gred.c
+@@ -442,13 +442,6 @@ static int gred_change_table_def(struct Qdisc *sch, struct nlattr *dps,
+ 	red_flags_changed = table->red_flags != sopt->flags;
+ 	table->red_flags = sopt->flags;
+ 
+-	/*
+-	 * Every entry point to GRED is synchronized with the above code
+-	 * and the DP is checked against DPs, i.e. shadowed VQs can no
+-	 * longer be found so we can unlock right here.
+-	 */
+-	sch_tree_unlock(sch);
+-
+ 	if (sopt->grio) {
+ 		gred_enable_rio_mode(table);
+ 		gred_disable_wred_mode(table);
+@@ -474,6 +467,15 @@ static int gred_change_table_def(struct Qdisc *sch, struct nlattr *dps,
+ 		}
+ 	}
+ 
++	/*
++	 * Keep the lock until every field the datapath reads (the
++	 * RIO/WRED mode bits, the per-VQ red_flags and the tab[] slots)
++	 * has been updated: gred_enqueue()/gred_dequeue() read them under
++	 * the same lock, so publishing them after the unlock races with
++	 * the enqueue path.
++	 */
++	sch_tree_unlock(sch);
++
+ 	gred_offload(sch, TC_GRED_REPLACE);
+ 	return 0;
+ }
+diff --git a/net/sched/sch_taprio.c b/net/sched/sch_taprio.c
+index 39b7353..98e0a19 100644
+--- a/net/sched/sch_taprio.c
++++ b/net/sched/sch_taprio.c
+@@ -2558,7 +2558,11 @@ static int __init taprio_module_init(void)
+ 	if (err)
+ 		return err;
+ 
+-	return register_qdisc(&taprio_qdisc_ops);
++	err = register_qdisc(&taprio_qdisc_ops);
++	if (err)
++		unregister_netdevice_notifier(&taprio_device_notifier);
++
++	return err;
+ }
+ 
+ static void __exit taprio_module_exit(void)
+diff --git a/net/tls/tls_device.c b/net/tls/tls_device.c
+index 7173441..6fede50 100644
+--- a/net/tls/tls_device.c
++++ b/net/tls/tls_device.c
+@@ -779,8 +779,15 @@ void tls_device_rx_resync_new_rec(struct sock *sk, u32 rcd_len, u32 seq)
+ 
+ 	if (tls_ctx->rx_conf != TLS_HW)
+ 		return;
++
++	/* The parser also runs in process context, without an RCU read lock.
++	 * Protect the driver's resync_async state before checking the flags:
++	 * device-down sets DEGRADED and waits for synchronize_net() before
++	 * freeing it, without taking the socket lock.
++	 */
++	rcu_read_lock();
+ 	if (unlikely(test_bit(TLS_RX_DEV_DEGRADED, &tls_ctx->flags)))
+-		return;
++		goto out;
+ 
+ 	prot = &tls_ctx->prot_info;
+ 	rx_ctx = tls_offload_ctx_rx(tls_ctx);
+@@ -795,11 +802,11 @@ void tls_device_rx_resync_new_rec(struct sock *sk, u32 rcd_len, u32 seq)
+ 
+ 		if (likely(!is_req_pending) || req_seq != seq ||
+ 		    !atomic64_try_cmpxchg(&rx_ctx->resync_req, &resync_req, 0))
+-			return;
++			goto out;
+ 		break;
+ 	case TLS_OFFLOAD_SYNC_TYPE_CORE_NEXT_HINT:
+ 		if (likely(!rx_ctx->resync_nh_do_now))
+-			return;
++			goto out;
+ 
+ 		/* head of next rec is already in, note that the sock_inq will
+ 		 * include the currently parsed message when called from parser
+@@ -808,7 +815,7 @@ void tls_device_rx_resync_new_rec(struct sock *sk, u32 rcd_len, u32 seq)
+ 		if (sock_data > rcd_len) {
+ 			trace_tls_device_rx_resync_nh_delay(sk, sock_data,
+ 							    rcd_len);
+-			return;
++			goto out;
+ 		}
+ 
+ 		rx_ctx->resync_nh_do_now = 0;
+@@ -819,16 +826,18 @@ void tls_device_rx_resync_new_rec(struct sock *sk, u32 rcd_len, u32 seq)
+ 		resync_req = atomic64_read(&rx_ctx->resync_async->req);
+ 		is_req_pending = resync_req;
+ 		if (likely(!is_req_pending))
+-			return;
++			goto out;
+ 
+ 		if (!tls_device_rx_resync_async(rx_ctx->resync_async,
+ 						resync_req, &seq, &rcd_delta))
+-			return;
++			goto out;
+ 		tls_bigint_subtract(rcd_sn, rcd_delta);
+ 		break;
+ 	}
+ 
+ 	tls_device_resync_rx(tls_ctx, sk, seq, rcd_sn);
++out:
++	rcu_read_unlock();
+ }
+ 
+ static void tls_device_core_ctrl_rx_resync(struct tls_context *tls_ctx,
+diff --git a/net/tls/tls_main.c b/net/tls/tls_main.c
+index 39a2ab4..96a66e7 100644
+--- a/net/tls/tls_main.c
++++ b/net/tls/tls_main.c
+@@ -677,8 +677,8 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
+ 		goto err_crypto_info;
+ 	}
+ 
+-	rc = copy_from_sockptr_offset(crypto_info + 1, optval,
+-				      sizeof(*crypto_info),
++	rc = copy_from_sockptr_offset((u8 *)crypto_ctx + sizeof(*crypto_info),
++				      optval, sizeof(*crypto_info),
+ 				      optlen - sizeof(*crypto_info));
+ 	if (rc) {
+ 		rc = -EFAULT;
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+index f3550d8..a3f9970 100644
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -6478,6 +6478,9 @@ nl80211_parse_rnr_elems(struct wiphy *wiphy, struct nlattr *attrs,
+ 		if (ret)
+ 			return ERR_PTR(ret);
+ 
++		if (num_elems >= 255)
++			return ERR_PTR(-EINVAL);
++
+ 		num_elems++;
+ 	}
+ 
+diff --git a/net/wireless/scan.c b/net/wireless/scan.c
+index 9a0c02c..752c17d 100644
+--- a/net/wireless/scan.c
++++ b/net/wireless/scan.c
+@@ -1071,6 +1071,7 @@ int cfg80211_scan(struct cfg80211_registered_device *rdev)
+ 	struct cfg80211_scan_request_int *request;
+ 	struct cfg80211_scan_request_int *rdev_req = rdev->scan_req;
+ 	u32 n_channels = 0, idx, i;
++	int err;
+ 
+ 	if (!(rdev->wiphy.flags & WIPHY_FLAG_SPLIT_SCAN_6GHZ)) {
+ 		rdev_req->req.first_part = true;
+@@ -1101,8 +1102,14 @@ int cfg80211_scan(struct cfg80211_registered_device *rdev)
+ 
+ 	rdev_req->req.scan_6ghz = false;
+ 	rdev_req->req.first_part = true;
++	err = rdev_scan(rdev, request);
++	if (err) {
++		kfree(request);
++		return err;
++	}
++
+ 	rdev->int_scan_req = request;
+-	return rdev_scan(rdev, request);
++	return 0;
+ }
+ 
+ void ___cfg80211_scan_done(struct cfg80211_registered_device *rdev,
+diff --git a/net/wireless/wext-sme.c b/net/wireless/wext-sme.c
+index 573b6b1..b5914f3 100644
+--- a/net/wireless/wext-sme.c
++++ b/net/wireless/wext-sme.c
+@@ -319,6 +319,15 @@ int cfg80211_wext_siwgenie(struct net_device *dev,
+ 		return 0;
+ 
+ 	if (ie_len) {
++		const struct element *elem;
++
++		for_each_element(elem, extra, ie_len) {
++			/* nothing */
++		}
++
++		if (!for_each_element_completed(elem, extra, ie_len))
++			return -EINVAL;
++
+ 		ie = kmemdup(extra, ie_len, GFP_KERNEL);
+ 		if (!ie)
+ 			return -ENOMEM;

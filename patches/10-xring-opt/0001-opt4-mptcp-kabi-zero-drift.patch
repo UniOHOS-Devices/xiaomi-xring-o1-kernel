@@ -1,0 +1,409 @@
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index 20a3648..b436019 100644
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -5012,6 +5012,10 @@ enum skb_ext_id {
+ #endif
+ 	SKB_EXT_NUM, /* must be last */
+ };
++#if IS_ENABLED(CONFIG_MPTCP) && defined(CONFIG_ANDROID_KABI_RESERVE)
++ANDROID_KABI_ENUMERATOR_IGNORE(skb_ext_id, SKB_EXT_MPTCP);
++ANDROID_KABI_ENUMERATOR_VALUE(skb_ext_id, SKB_EXT_NUM, 1);
++#endif
+ 
+ /**
+  *	struct skb_ext - sk_buff extensions
+@@ -5025,11 +5029,47 @@ enum skb_ext_id {
+  */
+ struct skb_ext {
+ 	refcount_t refcnt;
++#if IS_ENABLED(CONFIG_MPTCP) && defined(CONFIG_ANDROID_KABI_RESERVE)
++	u8 offset[SKB_EXT_NUM - 1]; /* KABI-locked at [1] (byte 4) */
++	u8 chunks;		/* KABI-locked at byte 5 */
++#ifndef __BINDGEN__
++	ANDROID_KABI_IGNORE(1, u8 offset_mptcp); /* natural 2B hole at byte 6 */
++#endif
++#else
+ 	u8 offset[SKB_EXT_NUM]; /* in chunks of 8 bytes */
+ 	u8 chunks;		/* same */
++#endif
+ 	char data[] __aligned(8);
+ };
+ 
++#ifndef __BINDGEN__
++static inline u8 skb_ext_get_offset(const struct skb_ext *ext, enum skb_ext_id id)
++{
++#if IS_ENABLED(CONFIG_MPTCP) && defined(CONFIG_ANDROID_KABI_RESERVE)
++	if (id == SKB_EXT_MPTCP)
++		return ext->offset_mptcp;
++#endif
++	return ext->offset[id];
++}
++
++static inline void skb_ext_set_offset(struct skb_ext *ext, enum skb_ext_id id, u8 off)
++{
++#if IS_ENABLED(CONFIG_MPTCP) && defined(CONFIG_ANDROID_KABI_RESERVE)
++	if (id == SKB_EXT_MPTCP) {
++		ext->offset_mptcp = off;
++		return;
++	}
++#endif
++	ext->offset[id] = off;
++}
++#else
++static inline u8 skb_ext_get_offset(const struct skb_ext *ext, enum skb_ext_id id)
++{
++	return ext->offset[0];
++}
++static inline void skb_ext_set_offset(struct skb_ext *ext, enum skb_ext_id id, u8 off) {}
++#endif
++
+ struct skb_ext *__skb_ext_alloc(gfp_t flags);
+ void *__skb_ext_set(struct sk_buff *skb, enum skb_ext_id id,
+ 		    struct skb_ext *ext);
+@@ -5064,7 +5104,7 @@ static inline void skb_ext_copy(struct sk_buff *dst, const struct sk_buff *src)
+ 
+ static inline bool __skb_ext_exist(const struct skb_ext *ext, enum skb_ext_id i)
+ {
+-	return !!ext->offset[i];
++	return !!skb_ext_get_offset(ext, i);
+ }
+ 
+ static inline bool skb_ext_exist(const struct sk_buff *skb, enum skb_ext_id id)
+@@ -5083,7 +5123,7 @@ static inline void *skb_ext_find(const struct sk_buff *skb, enum skb_ext_id id)
+ 	if (skb_ext_exist(skb, id)) {
+ 		struct skb_ext *ext = skb->extensions;
+ 
+-		return (void *)ext + (ext->offset[id] << 3);
++		return (void *)ext + (skb_ext_get_offset(ext, id) << 3);
+ 	}
+ 
+ 	return NULL;
+diff --git a/include/linux/tcp.h b/include/linux/tcp.h
+index c4a7d27..a9b2ec4 100644
+--- a/include/linux/tcp.h
++++ b/include/linux/tcp.h
+@@ -155,8 +155,8 @@ struct tcp_request_sock {
+ 	bool				tfo_listener;
+ 	bool				is_mptcp;
+ 	bool				req_usec_ts;
+-#if IS_ENABLED(CONFIG_MPTCP)
+-	bool				drop_req;
++#if IS_ENABLED(CONFIG_MPTCP) && !defined(__BINDGEN__)
++	ANDROID_KABI_IGNORE(1, bool drop_req);
+ #endif
+ 	u32				txhash;
+ 	u32				rcv_isn;
+@@ -498,9 +498,6 @@ struct tcp_sock {
+ 		u32		  probe_seq_end;
+ 	} mtu_probe;
+ 	u32     plb_rehash;     /* PLB-triggered rehash attempts */
+-#if IS_ENABLED(CONFIG_MPTCP)
+-	bool	is_mptcp;
+-#endif
+ #if IS_ENABLED(CONFIG_SMC)
+ 	bool	syn_smc;	/* SYN includes SMC */
+ 	bool	(*smc_hs_congested)(const struct sock *sk);
+@@ -527,7 +524,11 @@ struct tcp_sock {
+ 	struct request_sock __rcu *fastopen_rsk;
+ 	struct saved_syn *saved_syn;
+ 
++#if IS_ENABLED(CONFIG_MPTCP) && !defined(__BINDGEN__)
++	ANDROID_KABI_USE(1, bool is_mptcp);
++#else
+ 	ANDROID_KABI_RESERVE(1);
++#endif
+ 	ANDROID_OEM_DATA(1);
+ };
+ 
+diff --git a/include/net/bluetooth/bluetooth.h b/include/net/bluetooth/bluetooth.h
+index 3791915..d46ed90 100644
+--- a/include/net/bluetooth/bluetooth.h
++++ b/include/net/bluetooth/bluetooth.h
+@@ -389,7 +389,6 @@ void baswap(bdaddr_t *dst, const bdaddr_t *src);
+ struct bt_sock {
+ 	struct sock sk;
+ 	struct list_head accept_q;
+-	spinlock_t accept_q_lock; /* protects accept_q */
+ 	struct sock *parent;
+ 	unsigned long flags;
+ 	void (*skb_msg_name)(struct sk_buff *, void *, int *);
+diff --git a/include/net/netns/mib.h b/include/net/netns/mib.h
+index 7e37366..94db4d8 100644
+--- a/include/net/netns/mib.h
++++ b/include/net/netns/mib.h
+@@ -24,9 +24,6 @@ struct netns_mib {
+ #if IS_ENABLED(CONFIG_TLS)
+ 	DEFINE_SNMP_STAT(struct linux_tls_mib, tls_statistics);
+ #endif
+-#ifdef CONFIG_MPTCP
+-	DEFINE_SNMP_STAT(struct mptcp_mib, mptcp_statistics);
+-#endif
+ 
+ 	DEFINE_SNMP_STAT(struct udp_mib, udplite_statistics);
+ #if IS_ENABLED(CONFIG_IPV6)
+diff --git a/include/net/sock.h b/include/net/sock.h
+index 6471d6a..6f36ee2 100644
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -589,7 +589,11 @@ struct sock {
+ 	ANDROID_KABI_RESERVE(5);
+ 	ANDROID_KABI_RESERVE(6);
+ 	ANDROID_KABI_RESERVE(7);
++#ifndef __BINDGEN__
++	ANDROID_KABI_USE(8, spinlock_t bt_accept_q_lock);
++#else
+ 	ANDROID_KABI_RESERVE(8);
++#endif
+ 	ANDROID_OEM_DATA(1);
+ };
+ 
+diff --git a/net/bluetooth/af_bluetooth.c b/net/bluetooth/af_bluetooth.c
+index 6a72ddc..0976bad 100644
+--- a/net/bluetooth/af_bluetooth.c
++++ b/net/bluetooth/af_bluetooth.c
+@@ -154,7 +154,7 @@ struct sock *bt_sock_alloc(struct net *net, struct socket *sock,
+ 
+ 	sock_init_data(sock, sk);
+ 	INIT_LIST_HEAD(&bt_sk(sk)->accept_q);
+-	spin_lock_init(&bt_sk(sk)->accept_q_lock);
++	spin_lock_init(&bt_sk(sk)->sk.bt_accept_q_lock);
+ 
+ 	sock_reset_flag(sk, SOCK_ZAPPED);
+ 
+@@ -228,10 +228,10 @@ void bt_accept_enqueue(struct sock *parent, struct sock *sk, bool bh)
+ 
+ 	bt_sk(sk)->parent = parent;
+ 
+-	spin_lock_bh(&par->accept_q_lock);
++	spin_lock_bh(&par->sk.bt_accept_q_lock);
+ 	list_add_tail(&bt_sk(sk)->accept_q, &par->accept_q);
+ 	sk_acceptq_added(parent);
+-	spin_unlock_bh(&par->accept_q_lock);
++	spin_unlock_bh(&par->sk.bt_accept_q_lock);
+ 
+ 	/* Copy credentials from parent since for incoming connections the
+ 	 * socket is allocated by the kernel.
+@@ -262,10 +262,10 @@ void bt_accept_unlink(struct sock *sk)
+ 
+ 	BT_DBG("sk %p state %d", sk, sk->sk_state);
+ 
+-	spin_lock_bh(&bt_sk(parent)->accept_q_lock);
++	spin_lock_bh(&bt_sk(parent)->sk.bt_accept_q_lock);
+ 	list_del_init(&bt_sk(sk)->accept_q);
+ 	sk_acceptq_removed(parent);
+-	spin_unlock_bh(&bt_sk(parent)->accept_q_lock);
++	spin_unlock_bh(&bt_sk(parent)->sk.bt_accept_q_lock);
+ 	bt_sk(sk)->parent = NULL;
+ 	sock_put(sk);
+ }
+@@ -279,7 +279,7 @@ static struct sock *bt_accept_get(struct sock *parent, struct sock *sk)
+ 	/* accept_q is modified from child teardown paths too, so take a
+ 	 * temporary reference before dropping the queue lock.
+ 	 */
+-	spin_lock_bh(&bt->accept_q_lock);
++	spin_lock_bh(&bt->sk.bt_accept_q_lock);
+ 
+ 	if (sk) {
+ 		if (bt_sk(sk)->parent != parent)
+@@ -296,7 +296,7 @@ static struct sock *bt_accept_get(struct sock *parent, struct sock *sk)
+ 	}
+ 
+ out:
+-	spin_unlock_bh(&bt->accept_q_lock);
++	spin_unlock_bh(&bt->sk.bt_accept_q_lock);
+ 	return next;
+ }
+ 
+@@ -555,7 +555,7 @@ static inline __poll_t bt_accept_poll(struct sock *parent)
+ 	struct sock *sk;
+ 	__poll_t mask = 0;
+ 
+-	spin_lock_bh(&bt->accept_q_lock);
++	spin_lock_bh(&bt->sk.bt_accept_q_lock);
+ 	list_for_each_entry(s, &bt->accept_q, accept_q) {
+ 		int state;
+ 
+@@ -569,7 +569,7 @@ static inline __poll_t bt_accept_poll(struct sock *parent)
+ 			break;
+ 		}
+ 	}
+-	spin_unlock_bh(&bt->accept_q_lock);
++	spin_unlock_bh(&bt->sk.bt_accept_q_lock);
+ 
+ 	return mask;
+ }
+diff --git a/net/core/skbuff.c b/net/core/skbuff.c
+index 828defa..130bb53 100644
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -6995,7 +6995,7 @@ EXPORT_SYMBOL(skb_condense);
+ #ifdef CONFIG_SKB_EXTENSIONS
+ static void *skb_ext_get_ptr(struct skb_ext *ext, enum skb_ext_id id)
+ {
+-	return (void *)ext + (ext->offset[id] * SKB_EXT_ALIGN_VALUE);
++	return (void *)ext + (skb_ext_get_offset(ext, id) * SKB_EXT_ALIGN_VALUE);
+ }
+ 
+ /**
+@@ -7013,6 +7013,9 @@ struct skb_ext *__skb_ext_alloc(gfp_t flags)
+ 
+ 	if (new) {
+ 		memset(new->offset, 0, sizeof(new->offset));
++#if IS_ENABLED(CONFIG_MPTCP) && defined(CONFIG_ANDROID_KABI_RESERVE)
++		new->offset_mptcp = 0;
++#endif
+ 		refcount_set(&new->refcnt, 1);
+ 	}
+ 
+@@ -7073,7 +7076,7 @@ void *__skb_ext_set(struct sk_buff *skb, enum skb_ext_id id,
+ 	skb_ext_put(skb);
+ 	newlen = newoff + skb_ext_type_len[id];
+ 	ext->chunks = newlen;
+-	ext->offset[id] = newoff;
++	skb_ext_set_offset(ext, id, newoff);
+ 	skb->extensions = ext;
+ 	skb->active_extensions = 1 << id;
+ 	return skb_ext_get_ptr(ext, id);
+@@ -7120,7 +7123,7 @@ void *skb_ext_add(struct sk_buff *skb, enum skb_ext_id id)
+ 
+ 	newlen = newoff + skb_ext_type_len[id];
+ 	new->chunks = newlen;
+-	new->offset[id] = newoff;
++	skb_ext_set_offset(new, id, newoff);
+ set_active:
+ 	skb->slow_gro = 1;
+ 	skb->extensions = new;
+diff --git a/net/ipv4/af_inet.c b/net/ipv4/af_inet.c
+index 241d581..7725016 100644
+--- a/net/ipv4/af_inet.c
++++ b/net/ipv4/af_inet.c
+@@ -1771,10 +1771,6 @@ static __net_exit void ipv4_mib_exit_net(struct net *net)
+ 	free_percpu(net->mib.net_statistics);
+ 	free_percpu(net->mib.ip_statistics);
+ 	free_percpu(net->mib.tcp_statistics);
+-#ifdef CONFIG_MPTCP
+-	/* allocated on demand, see mptcp_init_sock() */
+-	free_percpu(net->mib.mptcp_statistics);
+-#endif
+ }
+ 
+ static __net_initdata struct pernet_operations ipv4_mib_ops = {
+diff --git a/net/mptcp/ctrl.c b/net/mptcp/ctrl.c
+index d96130e..feec99c 100644
+--- a/net/mptcp/ctrl.c
++++ b/net/mptcp/ctrl.c
+@@ -40,6 +40,7 @@ struct mptcp_pernet {
+ 	u8 pm_type;
+ 	char scheduler[MPTCP_SCHED_NAME_MAX];
+ 	char path_manager[MPTCP_PM_NAME_MAX];
++	struct mptcp_mib __percpu *mptcp_statistics;
+ };
+ 
+ static struct mptcp_pernet *mptcp_get_pernet(const struct net *net)
+@@ -47,6 +48,11 @@ static struct mptcp_pernet *mptcp_get_pernet(const struct net *net)
+ 	return net_generic(net, mptcp_pernet_id);
+ }
+ 
++struct mptcp_mib __percpu **mptcp_get_mib_slot(const struct net *net)
++{
++	return &mptcp_get_pernet(net)->mptcp_statistics;
++}
++
+ int mptcp_is_enabled(const struct net *net)
+ {
+ 	return mptcp_get_pernet(net)->mptcp_enabled;
+@@ -559,6 +565,7 @@ static void __net_exit mptcp_net_exit(struct net *net)
+ 	struct mptcp_pernet *pernet = mptcp_get_pernet(net);
+ 
+ 	mptcp_pernet_del_table(pernet);
++	free_percpu(pernet->mptcp_statistics);
+ }
+ 
+ static struct pernet_operations mptcp_pernet_ops = {
+diff --git a/net/mptcp/mib.c b/net/mptcp/mib.c
+index 1716438..76071c3 100644
+--- a/net/mptcp/mib.c
++++ b/net/mptcp/mib.c
+@@ -100,7 +100,7 @@ bool mptcp_mib_alloc(struct net *net)
+ 	if (!mib)
+ 		return false;
+ 
+-	if (cmpxchg(&net->mib.mptcp_statistics, NULL, mib))
++	if (cmpxchg(mptcp_get_mib_slot(net), NULL, mib))
+ 		free_percpu(mib);
+ 
+ 	return true;
+@@ -120,9 +120,9 @@ void mptcp_seq_show(struct seq_file *seq)
+ 	seq_puts(seq, "\nMPTcpExt:");
+ 
+ 	memset(sum, 0, sizeof(sum));
+-	if (net->mib.mptcp_statistics)
++	if ((*mptcp_get_mib_slot(net)))
+ 		snmp_get_cpu_field_batch_cnt(sum, mptcp_snmp_list, cnt,
+-					     net->mib.mptcp_statistics);
++					     (*mptcp_get_mib_slot(net)));
+ 
+ 	for (i = 0; i < cnt; i++)
+ 		seq_printf(seq, " %lu", sum[i]);
+diff --git a/net/mptcp/mib.h b/net/mptcp/mib.h
+index a1d3e93..88e8eb1 100644
+--- a/net/mptcp/mib.h
++++ b/net/mptcp/mib.h
+@@ -97,33 +97,35 @@ struct mptcp_mib {
+ 	unsigned long mibs[LINUX_MIB_MPTCP_MAX];
+ };
+ 
++struct mptcp_mib __percpu **mptcp_get_mib_slot(const struct net *net);
++
+ static inline void MPTCP_ADD_STATS(struct net *net,
+ 				   enum linux_mptcp_mib_field field,
+ 				   int val)
+ {
+-	if (likely(net->mib.mptcp_statistics))
+-		SNMP_ADD_STATS(net->mib.mptcp_statistics, field, val);
++	if (likely((*mptcp_get_mib_slot(net))))
++		SNMP_ADD_STATS((*mptcp_get_mib_slot(net)), field, val);
+ }
+ 
+ static inline void MPTCP_INC_STATS(struct net *net,
+ 				   enum linux_mptcp_mib_field field)
+ {
+-	if (likely(net->mib.mptcp_statistics))
+-		SNMP_INC_STATS(net->mib.mptcp_statistics, field);
++	if (likely((*mptcp_get_mib_slot(net))))
++		SNMP_INC_STATS((*mptcp_get_mib_slot(net)), field);
+ }
+ 
+ static inline void __MPTCP_INC_STATS(struct net *net,
+ 				     enum linux_mptcp_mib_field field)
+ {
+-	if (likely(net->mib.mptcp_statistics))
+-		__SNMP_INC_STATS(net->mib.mptcp_statistics, field);
++	if (likely((*mptcp_get_mib_slot(net))))
++		__SNMP_INC_STATS((*mptcp_get_mib_slot(net)), field);
+ }
+ 
+ static inline void MPTCP_DEC_STATS(struct net *net,
+ 				   enum linux_mptcp_mib_field field)
+ {
+-	if (likely(net->mib.mptcp_statistics))
+-		SNMP_DEC_STATS(net->mib.mptcp_statistics, field);
++	if (likely((*mptcp_get_mib_slot(net))))
++		SNMP_DEC_STATS((*mptcp_get_mib_slot(net)), field);
+ }
+ 
+ bool mptcp_mib_alloc(struct net *net);
+diff --git a/net/mptcp/protocol.c b/net/mptcp/protocol.c
+index 4883dba..2a07713 100644
+--- a/net/mptcp/protocol.c
++++ b/net/mptcp/protocol.c
+@@ -2935,7 +2935,7 @@ static int mptcp_init_sock(struct sock *sk)
+ 	if (!mptcp_is_enabled(net))
+ 		return -ENOPROTOOPT;
+ 
+-	if (unlikely(!net->mib.mptcp_statistics) && !mptcp_mib_alloc(net))
++	if (unlikely(!(*mptcp_get_mib_slot(net))) && !mptcp_mib_alloc(net))
+ 		return -ENOMEM;
+ 
+ 	rcu_read_lock();

@@ -1,0 +1,34 @@
+UniOHOS-Devices/xiaomi-xring-o1-kernel - License & Attribution Notice
+
+1. Primary License (GPL-2.0-only)
+   The Linux 6.18 reconstructed DeviceTree sources (`dts-reconstructed/`),
+   overlay sources (`overlays/`), kernel patch stack (`patches/`), out-of-tree
+   kernel module C sources (`kmod/`), kernel configurations (`configs/6.18/`),
+   and plain-text symbol tables (`symvers/`, `vendor-modules.symvers`) are
+   licensed under the GNU General Public License, version 2 only
+   (`GPL-2.0-only`). See `LICENSE`, `COPYING`, `LICENSES/preferred/GPL-2.0`,
+   and `LICENSES/exceptions/Linux-syscall-note`.
+
+2. Auxiliary Build & Verification Scripts (MIT)
+   Standalone host helper scripts (`scripts/`, `tools/build-dtbo-hmos.py`,
+   `tools/patch-module-crc.py`) and custom `.dtso` samples under
+   `overlays/custom/` are licensed under the MIT License (see `LICENSE-MIT`
+   and per-file SPDX headers). Generic GKI ELF/DTB/KMI/BTF analysis tools
+   reside solely in `https://github.com/UniOHOS/gki-sdk` (MIT) with zero
+   duplication.
+
+3. Upstream Attributions
+   - Linux Kernel Contributors (`GPL-2.0-only`): mainline Linux 6.18 LTS base.
+   - X-Ring technologies Inc. / XRing Technologies Co., Ltd. (`GPL-2.0`):
+     `include/dt-bindings/xring/*.h` and XRING O1 optimization headers/patches.
+   - Yann Collet & Sven Schmidt (`BSD-2-Clause` / `GPL-2.0-only`): upstream
+     LZ4 reference primitives referenced in `patches/10-xring-opt/`.
+   - AnyHarmonyOSNext (`GPL-2.0`): early OpenHarmony kernel IPC compatibility
+     concepts acknowledged in `patches/20-hmos/0001-dijun-hmos-ipc-readonly-typed-api-v2.patch`.
+   - Re-Kernel (`GPL-2.0`): binder/netlink frozen-task wakeup design reference
+     acknowledged in `kmod/dijun_rekernel_hmos.c`.
+
+4. Zero Proprietary Binary Hosting
+   This repository contains strictly pure UTF-8 text sources and valid relative
+   symlinks. Zero compiled `.dtb`, `.dtbo`, `.ko`, or firmware binaries are
+   stored in Git history.

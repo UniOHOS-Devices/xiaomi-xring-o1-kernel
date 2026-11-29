@@ -1,0 +1,128 @@
+diff --git a/arch/arm64/Makefile b/arch/arm64/Makefile
+index 6b53335..2cedcd2 100644
+--- a/arch/arm64/Makefile
++++ b/arch/arm64/Makefile
+@@ -40,7 +40,7 @@ CC_FLAGS_FPU	:= -ffreestanding
+ CC_FLAGS_FPU	+= -isystem $(shell $(CC) -print-file-name=include)
+ CC_FLAGS_NO_FPU	:= -mgeneral-regs-only
+ 
+-KBUILD_CFLAGS	+= $(CC_FLAGS_NO_FPU) \
++KBUILD_CFLAGS	+= -march=armv9.2-a $(CC_FLAGS_NO_FPU) \
+ 		   $(compat_vdso) $(cc_has_k_constraint)
+ KBUILD_CFLAGS	+= $(call cc-disable-warning, psabi)
+ KBUILD_AFLAGS	+= $(compat_vdso)
+diff --git a/init/Kconfig b/init/Kconfig
+index 92021a1..3ce70c8 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -2128,10 +2128,10 @@ config RUST
+ 	depends on HAVE_RUST
+ 	depends on RUST_IS_AVAILABLE
+ 	select EXTENDED_MODVERSIONS if MODVERSIONS
+-	depends on !MODVERSIONS || GENDWARFKSYMS
++	depends on !MODVERSIONS || GENDWARFKSYMS || LTO_CLANG_THIN
+ 	depends on !GCC_PLUGIN_RANDSTRUCT
+ 	depends on !RANDSTRUCT
+-	depends on !DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && !LTO)
++	depends on !DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && (!LTO || LTO_CLANG_THIN))
+ 	depends on !CFI || HAVE_CFI_ICALL_NORMALIZE_INTEGERS_RUSTC
+ 	select CFI_ICALL_NORMALIZE_INTEGERS if CFI
+ 	depends on !CALL_PADDING || RUSTC_VERSION >= 108100
+diff --git a/rust/Makefile b/rust/Makefile
+index a0c5503..3852b15 100644
+--- a/rust/Makefile
++++ b/rust/Makefile
+@@ -498,7 +498,9 @@ ifneq ($(or $(CONFIG_ARM64),$(and $(CONFIG_RISCV),$(CONFIG_64BIT))),)
+ 		__ashlti3 __lshrti3
+ endif
+ 
+-ifdef CONFIG_MODVERSIONS
++ifdef KBUILD_FROZEN_SYMVERS
++cmd_gendwarfksyms =
++else ifdef CONFIG_MODVERSIONS
+ cmd_gendwarfksyms = $(if $(skip_gendwarfksyms),, \
+ 	$(call rust_exports,$@,"%s\n") | \
+ 	scripts/gendwarfksyms/gendwarfksyms \
+diff --git a/scripts/Makefile.build b/scripts/Makefile.build
+index 4c6fca2..f3175cd 100644
+--- a/scripts/Makefile.build
++++ b/scripts/Makefile.build
+@@ -234,10 +234,14 @@ ifdef CONFIG_MODVERSIONS
+ # o modpost will extract versions from that file and create *.c files that will
+ #   be compiled and linked to the kernel and/or modules.
+ 
++ifdef KBUILD_FROZEN_SYMVERS
++gen_symversions =
++else
+ gen_symversions =								\
+ 	if $(NM) $@ 2>/dev/null | grep -q ' __export_symbol_'; then		\
+ 		$(cmd_gensymtypes_$1) >> $(dot-target).cmd;			\
+ 	fi
++endif
+ 
+ cmd_gen_symversions_c =	$(call gen_symversions,c)
+ 
+diff --git a/scripts/mod/modpost.c b/scripts/mod/modpost.c
+index 7d31518..3a98994 100644
+--- a/scripts/mod/modpost.c
++++ b/scripts/mod/modpost.c
+@@ -1548,12 +1548,59 @@ static void extract_crcs_for_object(const char *object, struct module *mod)
+  * The symbol versions (CRC) are recorded in the .*.cmd files.
+  * Parse them to retrieve CRCs for the current module.
+  */
++static bool mod_set_crcs_from_frozen(struct module *mod, const char *frozen_path)
++{
++	char *buf, *pos, *line;
++
++	buf = read_text_file(frozen_path);
++	if (!buf)
++		return false;
++	pos = buf;
++	while ((line = get_line(&pos))) {
++		char *symname, *modname, *endp, *tab;
++		unsigned int crc;
++		struct symbol *sym;
++
++		symname = strchr(line, '\t');
++		if (!symname)
++			continue;
++		*symname++ = '\0';
++		modname = strchr(symname, '\t');
++		if (!modname)
++			continue;
++		*modname++ = '\0';
++		tab = strchr(modname, '\t');
++		if (tab)
++			*tab = '\0';
++		crc = strtoul(line, &endp, 16);
++		if (*endp != '\0')
++			continue;
++		if (mod->is_vmlinux) {
++			if (strcmp(modname, "vmlinux") != 0)
++				continue;
++		} else {
++			if (strcmp(modname, mod->name) != 0 && strcmp(modname, "vmlinux") == 0)
++				continue;
++		}
++		sym = sym_find_with_module(symname, mod);
++		if (sym)
++			sym_set_crc(sym, crc);
++	}
++	free(buf);
++	return true;
++}
++
+ static void mod_set_crcs(struct module *mod)
+ {
++	const char *frozen_symvers = getenv("KBUILD_FROZEN_SYMVERS");
+ 	char objlist[PATH_MAX];
+ 	char *buf, *p, *obj;
+ 	int ret;
+ 
++	if (frozen_symvers && frozen_symvers[0] &&
++	    mod_set_crcs_from_frozen(mod, frozen_symvers))
++		return;
++
+ 	if (mod->is_vmlinux) {
+ 		strcpy(objlist, ".vmlinux.objs");
+ 	} else {
