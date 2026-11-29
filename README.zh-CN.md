@@ -2,7 +2,7 @@
 
 # UniOHOS-Devices/xiaomi-xring-o1-kernel
 
-**面向 UniOHOS 的小米玄戒 `XRING O1` Linux 6.18 纯文本设备树、内核补丁栈与自定义 `.ko` 内核模块源码仓（`GPL-2.0-only`）**
+**面向 UniOHOS / OpenHarmony 的小米玄戒 `XRING O1` Linux 6.18 特化内核补丁、增量叠加层与自定义 `.ko` 模块源码仓（`GPL-2.0-only`）**
 
 > **开发阶段、合规脱敏说明与共建邀请**
 >
@@ -18,39 +18,41 @@
 
 ---
 
-## 仓库内容编排（单一 `main` 分支）
+## 相关上游仓库索引
 
-本仓库**专用于 UniOHOS / OpenHarmony** 在小米玄戒 `XRING O1` 芯片平台上的内核适配，采用单一默认分支 **`main`**（标签 `v0.1.0`）：
+为保持平台通用设备树与 HarmonyOS 特化内核适配层的清晰解耦（跨仓零重复），通用底包 `.dts` 源码统一维护在上游设备树仓库中：
 
-| 目录 | 作用与内容 |
-| :--- | :--- |
-| `dts-reconstructed/6.18.21-os4.0.5.0/`（`dts-current`） | 9 份纯 UTF-8 Linux 6.18 设备树源码（`base.dts` + 8 份板级 `dtbo/*.dts`，零 `.dtb`/`.dtbo` 二进制）。 |
-| `overlays/` 与 `include/dt-bindings/` | UniOHOS USB 外设叠加层（`hmos-usb-peripheral.dts`）、自定义 `.dtso` 及设备树绑定头文件。 |
-| `patches/00-upstream-lts/` | Linux `6.18.32 -> 6.18.65` 保持 KMI 零漂移的 LTS 回移补丁。 |
-| `patches/10-xring-opt/` | `XRING O1` ARM64 `LZ4P-Ultra` / EROFS / ZRAM / ThinLTO 与块设备写保护补丁。 |
-| `patches/20-hmos/` | UniOHOS 只读类型化 IPC v2 表与 `F2FS` `HMFS ioctl`（`0xf5xx`）兼容补丁。 |
-| `kmod/` | 3 枚自定义树外零 GOT `.ko` 纯 C 源码（低延迟 VIP 渲染调度、后台进程事件通知、可选快充策略调节模块 `dijun_pps_smartfv_unlock`，其中快充策略调节仅用于自测、使用风险自担）。 |
-| `configs/6.18/` 与 `symvers/` | Linux 6.18 UniOHOS 内核配置碎片、KMI 白名单与纯文本 `.symvers` 符号 CRC 表。 |
-| `scripts/` 与 `tools/` | 平台专属打包与修补脚本（`build-dtbo-hmos.py`、`patch-module-crc.py`）以及离线自检脚本（`make verify`；通用 GKI 校验工具统一归口于 [`UniOHOS/gki-sdk`](https://github.com/UniOHOS/gki-sdk)）。 |
-| `docs/` | 设备树记录、内核模块闭包与 GKI KMI 对齐参考笔记。 |
-
-> 如需查阅厂商上游开源的 Android 15（Linux 6.6）参考设备树，请直接访问小米官方开源内核仓库，本仓库不直接镜像第三方上游参考树。
-
-### 同芯片多机型共享方式
-
-所有搭载小米玄戒 `XRING O1` 芯片的设备（手机、平板等）均共用单一 **`main`** 分支，不按机型切分分叉分支；屏幕时序、触控芯片、电池与扬声器等板级硬件差异以独立 `.dts`/`.dtbo` 目标存放，并由 [`UniOHOS/devices`](https://github.com/UniOHOS/devices) 中的 `kernel.dtbo_target` 指定选用。
+- **小米 15S Pro（`dijun`）多代通用纯文本设备树与自编内核基线（`OS2` / `OS3` / `OS4` / `custom-6.18`）**：[`Hi-Jiajun/xiaomi-dijun-devicetree`](https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree)
+- **小米官方开源内核参考仓库（`Android 15 V` / `6.6.30`）**：[`MiCode/Xiaomi_Kernel_OpenSource` (`dijun-v-oss`)](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/dijun-v-oss)
+- **GKI ABI / KMI / KCFI / DTB 纯 Python 工具箱**：[`UniOHOS/gki-sdk`](https://github.com/UniOHOS/gki-sdk)
 
 ---
 
-## 纯源码构建与合规自检
+## 仓库目录结构（`main`）
+
+| 目录 | 作用与内容 |
+| :--- | :--- |
+| `patches/20-hmos/` | **HarmonyOS 核心必选兼容补丁**：只读类型化 OpenHarmony IPC v2 分发表与原生 `F2FS` 上的 `HMFS ioctl`（`0xf5xx`）兼容支持。 |
+| `overlays/` 与 `include/dt-bindings/` | HarmonyOS 专属 Type-C 外设增量叠加层（`hmos-usb-peripheral.dts`，通过 `make dtboimg-hmos` 与上游 `xiaomi-dijun-devicetree` 合并打包）。 |
+| `kmod/` | 3 枚自定义树外零 GOT `.ko` 纯 C 源码（VIP 渲染调度、冻结任务唤醒通知、可选快充实验模块 `dijun_pps_smartfv_unlock`）。 |
+| `patches/00-upstream-lts/` 与 `10-xring-opt/` | 可选的 Linux `6.18.32 -> 6.18.65` KMI 零漂移回移与玄戒 `LZ4P-Ultra` ZRAM/EROFS 优化补丁（对应 `--profile hmos-opt4`）。 |
+| `configs/6.18/` 与 `symvers/` | Linux 6.18 鸿蒙配置片段（`hmos-opt4-v331.config`）、KMI 符号白名单与纯文本 `.symvers` 符号 CRC 基线。 |
+| `scripts/`、`tools/` 与 `docs/` | `build-dtbo-hmos.py`、`build-kernel.sh`、`build-extmod.sh` 及早期 19 模块拓扑契约（`docs/hardware-contracts/os4_19mods_topology.json`）。 |
+
+---
+
+## 快速构建与联动校验
 
 ```bash
-# 先安装 UniOHOS/gki-sdk（或设置 GKI_SDK_TOOLS=/path/to/gki-sdk/gki_porting_sdk/tools）
-make b overlays        # 通过 dtc 由 9 份纯文本 .dts 编译全部基础与叠加设备树
-make dtboimg-hmos      # 由纯文本源码实时构建 dtbo-os4050-hmos.img
-make verify            # 运行独立离线 DTS 编译与零二进制/零隐私/DCO 1.1 审计
+# 拉取上游通用设备树仓与 GKI 工具箱：
+git clone https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree.git .devicetree
+git clone https://github.com/UniOHOS/gki-sdk.git .gki-sdk
+
+make overlays          # 编译鸿蒙增量 .dtbo 叠加层
+make dtboimg-hmos      # 基于上游 xiaomi-dijun-devicetree 合并生成 dtbo-os4050-hmos.img
+make verify            # 运行叠加层编译、DTBO 合并与零二进制/DCO 审计门禁
 ```
 
 ## 许可证声明
 
-本仓库核心内容采用 **`GPL-2.0-only`**（详见 [`LICENSE`](LICENSE)、[`COPYING`](COPYING)、[`LICENSES/preferred/GPL-2.0`](LICENSES/preferred/GPL-2.0)、[`LICENSES/exceptions/Linux-syscall-note`](LICENSES/exceptions/Linux-syscall-note) 与 [`NOTICE`](NOTICE)；辅助构建与审计脚本采用 [`LICENSE-MIT`](LICENSE-MIT)）。全部分支与历史提交不含任何专有二进制文件。
+本仓库核心内容采用 **`GPL-2.0-only`**（详见 [`LICENSE`](LICENSE)、[`COPYING`](COPYING)、[`LICENSES/preferred/GPL-2.0`](LICENSES/preferred/GPL-2.0)、[`LICENSES/exceptions/Linux-syscall-note`](LICENSES/exceptions/Linux-syscall-note) 与 [`NOTICE`](NOTICE)；辅助构建与审计脚本采用 [`LICENSE-MIT`](LICENSE-MIT)）。全仓不含任何专有二进制文件。

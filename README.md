@@ -2,7 +2,7 @@
 
 # UniOHOS-Devices/xiaomi-xring-o1-kernel
 
-**Dedicated UniOHOS Linux 6.18 Pure-Source DeviceTree, Kernel Patch Stack, and Custom `.ko` Kernel Modules for Xiaomi `XRING O1` (`GPL-2.0-only`)**
+**HarmonyOS / OpenHarmony Linux 6.18 Kernel Adaptation, Incremental Overlays, and Custom `.ko` Modules for Xiaomi `XRING O1` (`GPL-2.0-only`)**
 
 > **Early Development & Compliance Sanitization Notice**
 >
@@ -18,37 +18,39 @@
 
 ---
 
-## Repository Contents (`main`)
+## Related Upstream Repositories
 
-This repository is dedicated exclusively to **UniOHOS / OpenHarmony** on Xiaomi `XRING O1` silicon and maintains a single clean default branch **`main`** (tagged `v0.1.0`):
+To maintain clean separation between platform-neutral hardware descriptions and HarmonyOS-specific kernel adaptations, base DeviceTrees are not duplicated in this repository:
 
-| Directory | Contents |
-| :--- | :--- |
-| `dts-reconstructed/6.18.21-os4.0.5.0/` (`dts-current`) | 9 pure UTF-8 Linux 6.18 `.dts` sources (`base.dts` + 8 board `dtbo/*.dts` overlays; zero `.dtb`/`.dtbo` binaries). |
-| `overlays/` & `include/dt-bindings/` | UniOHOS USB peripheral overlay (`hmos-usb-peripheral.dts`), custom `.dtso` overlays, and DeviceTree binding headers. |
-| `patches/00-upstream-lts/` | Linux `6.18.32 -> 6.18.65` KMI-safe LTS backports. |
-| `patches/10-xring-opt/` | `XRING O1` ARM64 `LZ4P-Ultra` / EROFS / ZRAM / ThinLTO / block write-guard patches. |
-| `patches/20-hmos/` | UniOHOS read-only typed IPC v2 table and `F2FS` `HMFS ioctl` (`0xf5xx`) compatibility patches. |
-| `kmod/` | 3 custom out-of-tree zero-GOT `.ko` C sources (`dijun_hmos_vip_bridge`, `dijun_rekernel_hmos`, `dijun_pps_smartfv_unlock`; optional charging-policy tuning module `dijun_pps_smartfv_unlock` is provided for testing at the user's own risk). |
-| `configs/6.18/` & `symvers/` | Linux 6.18 UniOHOS kernel config fragments, KMI symbol whitelists, and plain-text `.symvers` CRC tables. |
-| `scripts/` & `tools/` | Device-specific helpers (`build-dtbo-hmos.py`, `patch-module-crc.py`) and offline verification scripts (`make verify`; generic GKI tools live solely in [`UniOHOS/gki-sdk`](https://github.com/UniOHOS/gki-sdk)). |
-| `docs/` | DeviceTree notes, hardware module closures, and GKI KMI alignment references. |
-
-> For upstream vendor Android 15 (Linux 6.6) reference DeviceTree sources, refer directly to Xiaomi's official open-source kernel repository rather than mirroring it here.
-
-### Multi-Device Support on Shared `XRING O1`
-
-All devices powered by `XRING O1` (phones and tablets) share this single **`main`** branch. Board hardware differences (panel timing, touch IC, battery/speaker layout) are represented as distinct `.dts`/`.dtbo` targets selected by `kernel.dtbo_target` in [`UniOHOS/devices`](https://github.com/UniOHOS/devices).
+- **Platform-Neutral `dijun` DeviceTree & Multi-OS Kernel Baselines (`OS2` / `OS3` / `OS4` / `custom-6.18`)**: [`Hi-Jiajun/xiaomi-dijun-devicetree`](https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree)
+- **Official Xiaomi Open-Source Kernel Reference (`Android 15 V` / `6.6.30`)**: [`MiCode/Xiaomi_Kernel_OpenSource` (`dijun-v-oss`)](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/dijun-v-oss)
+- **GKI ABI / KMI / KCFI / DTB Verification Toolkit**: [`UniOHOS/gki-sdk`](https://github.com/UniOHOS/gki-sdk)
 
 ---
 
-## Pure-Source Build & Audit Quick Start
+## Repository Contents (`main`)
+
+| Directory | Contents |
+| :--- | :--- |
+| `patches/20-hmos/` | **Core HarmonyOS compatibility patches**: read-only typed OpenHarmony IPC v2 dispatch table and `F2FS` `HMFS ioctl` (`0xf5xx`) compatibility layer. |
+| `overlays/` & `include/dt-bindings/` | HarmonyOS incremental USB Type-C peripheral overlay (`hmos-usb-peripheral.dts`, merged onto upstream `Hi-Jiajun/xiaomi-dijun-devicetree` via `make dtboimg-hmos`). |
+| `kmod/` | 3 custom out-of-tree zero-GOT `.ko` C sources (`dijun_hmos_vip_bridge`, `dijun_rekernel_hmos`, and optional research module `dijun_pps_smartfv_unlock` used at your own risk). |
+| `patches/00-upstream-lts/` & `10-xring-opt/` | Optional KMI-safe Linux `6.18.32 -> 6.18.65` LTS backports and `XRING O1` `LZ4P-Ultra` ZRAM/EROFS optimization patches (`--profile hmos-opt4`). |
+| `configs/6.18/` & `symvers/` | Linux 6.18 UniOHOS kernel config fragments (`hmos-opt4-v331.config`), KMI symbol whitelists, and plain-text `.symvers` CRC anchors. |
+| `scripts/`, `tools/` & `docs/` | `build-dtbo-hmos.py`, `build-kernel.sh`, `build-extmod.sh`, and 19-module early-boot topology (`docs/hardware-contracts/os4_19mods_topology.json`). |
+
+---
+
+## Build & Verification Quick Start
 
 ```bash
-# Install UniOHOS/gki-sdk (or export GKI_SDK_TOOLS=/path/to/gki-sdk/gki_porting_sdk/tools)
-make b overlays        # Compile all 9 pure-text .dts sources & overlays via dtc
-make dtboimg-hmos      # Build dtbo-os4050-hmos.img from pure-text .dts + overlay
-make verify            # Run standalone pure-source DTS + audit gate
+# Clone upstream DeviceTree baseline & GKI SDK alongside or into .devicetree / .gki-sdk:
+git clone https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree.git .devicetree
+git clone https://github.com/UniOHOS/gki-sdk.git .gki-sdk
+
+make overlays          # Compile HarmonyOS incremental .dtbo overlays
+make dtboimg-hmos      # Merge hmos-usb-peripheral.dts onto upstream xiaomi-dijun-devicetree
+make verify            # Run full overlay, DTBO merge, and zero-binary/DCO hygiene gate
 ```
 
 ## License

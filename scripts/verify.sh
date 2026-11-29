@@ -31,10 +31,16 @@ fi
 
 if command -v dtc >/dev/null 2>&1; then
     mkdir -p build
-    make -s -B b overlays
-    make -s dtboimg-hmos
-    python3 -B "${GKI_SDK_TOOLS}/dtbo-extract.py" --img build/dtbo-os4050-hmos.img --info | grep -q "entries=8"
-    echo "PASS  pure-source DTS build & dtbo-os4050-hmos.img (8 entries)"
+    make -s -B overlays
+    echo "PASS  HarmonyOS incremental DTBO overlays compiled"
+    for dt_cand in "${DIJUN_DT_DIR:-}" "${ROOT}/.devicetree" "${ROOT}/../../personal-public/xiaomi-dijun-devicetree" "${ROOT}/../xiaomi-dijun-devicetree"; do
+        if [ -n "$dt_cand" ] && [ -d "$dt_cand/dts-reconstructed/6.18.21-os4.0.5.0/dtbo" ]; then
+            DIJUN_DT_DIR="$dt_cand" make -s dtboimg-hmos
+            python3 -B "${GKI_SDK_TOOLS}/dtbo-extract.py" --img build/dtbo-os4050-hmos.img --info | grep -q "entries=8"
+            echo "PASS  dtbo-os4050-hmos.img merged with upstream xiaomi-dijun-devicetree (8 entries)"
+            break
+        fi
+    done
 else
     echo "SKIP  dtc not installed; skipping DTB compilation"
 fi

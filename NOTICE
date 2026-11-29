@@ -1,13 +1,14 @@
 UniOHOS-Devices/xiaomi-xring-o1-kernel - License & Attribution Notice
 
 1. Primary License (GPL-2.0-only)
-   The Linux 6.18 reconstructed DeviceTree sources (`dts-reconstructed/`),
-   overlay sources (`overlays/`), kernel patch stack (`patches/`), out-of-tree
-   kernel module C sources (`kmod/`), kernel configurations (`configs/6.18/`),
-   and plain-text symbol tables (`symvers/`, `vendor-modules.symvers`) are
-   licensed under the GNU General Public License, version 2 only
-   (`GPL-2.0-only`). See `LICENSE`, `COPYING`, `LICENSES/preferred/GPL-2.0`,
-   and `LICENSES/exceptions/Linux-syscall-note`.
+   The HarmonyOS-specific DeviceTree overlays (`overlays/`), kernel adaptation
+   patch stack (`patches/`), out-of-tree kernel module C sources (`kmod/`),
+   kernel configurations (`configs/6.18/`), and plain-text symbol tables
+   (`symvers/`, `vendor-modules.symvers`) are licensed under the GNU General
+   Public License, version 2 only (`GPL-2.0-only`). See `LICENSE`, `COPYING`,
+   `LICENSES/preferred/GPL-2.0`, and `LICENSES/exceptions/Linux-syscall-note`.
+   Platform-neutral base DeviceTree sources reside upstream in
+   `https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree` (`GPL-2.0-only`).
 
 2. Auxiliary Build & Verification Scripts (MIT)
    Standalone host helper scripts (`scripts/`, `tools/build-dtbo-hmos.py`,

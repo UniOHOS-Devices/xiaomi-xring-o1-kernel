@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Checkout upstream Hi-Jiajun/xiaomi-dijun-devicetree
+        uses: actions/checkout@v4
+        with:
+          repository: Hi-Jiajun/xiaomi-dijun-devicetree
+          ref: main
+          path: .devicetree
       - name: Checkout UniOHOS/gki-sdk (single-source GKI verification tools)
         uses: actions/checkout@v4
         with:
@@ -22,9 +28,10 @@ jobs:
           ref: main
           path: .gki-sdk
       - name: Install Device Tree Compiler (dtc)
-        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
-      - name: Run Pure-Source DTS Compile & Public Audit Gate
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler gcc
+      - name: Run Overlay, Upstream DTBO Merge & Public Audit Gate
         env:
+          DIJUN_DT_DIR: ${{ github.workspace }}/.devicetree
           GKI_SDK_TOOLS: ${{ github.workspace }}/.gki-sdk/gki_porting_sdk/tools
         run: |
           bash -n scripts/*.sh

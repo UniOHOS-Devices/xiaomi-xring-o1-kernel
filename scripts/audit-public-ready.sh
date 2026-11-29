@@ -29,10 +29,8 @@ for rf in req_files:
     if not os.path.isfile(rf) or os.path.getsize(rf) == 0:
         errs.append(f"missing_license_or_contract:{rf}")
 
-dts_sources = glob.glob("dts-reconstructed/*/base.dts") + glob.glob("dts-reconstructed/*/dtbo/*.dts")
-real_dts = [p for p in dts_sources if not os.path.islink(os.path.dirname(p)) and not os.path.islink(os.path.dirname(os.path.dirname(p)))]
-if len(real_dts) != 9:
-    errs.append(f"expected_9_reconstructed_dts_got:{len(real_dts)}")
+if os.path.exists("dts-reconstructed"):
+    errs.append("duplicate_base_dts_present:use_upstream_xiaomi_dijun_devicetree")
 
 FORBIDDEN_EXTS = (".so", ".ko", ".img", ".erofs", ".hap", ".apk", ".ta", ".bin", ".fw", ".dtb", ".dtbo", ".pyc", ".key", ".pem", ".ttf", ".otf", ".sdf")
 TM_EN = "\x6c\x65\x69\x63\x61"
