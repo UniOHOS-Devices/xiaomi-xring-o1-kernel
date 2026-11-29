@@ -4,8 +4,8 @@
 #
 # 支持三级级联分支对应的三档 Profile：
 #   - stock-abi : 纯净 OS4.0.5.0 KMI 基线（main 分支可用）
-#   - os4-ultra : 通用澎湃 OS4 / AOSP 17 极限硅片加速内核（需检出 main 或 main）
-#   - hmos-opt4 : HarmonyOS NEXT 专属增强内核（需检出 main）
+#   - os4-ultra : 通用澎湃 OS4 / AOSP 17 极限硅片加速内核（main 分支可用）
+#   - hmos-opt4 : HarmonyOS NEXT 专属增强内核（main 分支可用）
 #
 # 用法：
 #   CLANG_BIN=<llvmc/bin> RUSTC=<rustc> RUST_LIB_SRC=<rustlib/src/rust/library> \
@@ -20,6 +20,11 @@ unset PYTHONHOME PYTHONPATH
 export PYTHONDONTWRITEBYTECODE=1
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${GKI_SDK_TOOLS:-}" ]; then
+    for _cand in "$ROOT/.gki-sdk/gki_porting_sdk/tools" "$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools" "$ROOT/../gki-sdk/gki_porting_sdk/tools"; do
+        if [ -f "$_cand/mkdtboimg.py" ]; then GKI_SDK_TOOLS="$_cand"; break; fi
+    done
+fi
 SOURCE=""
 OUT=""
 PROFILE="stock-abi"
@@ -208,7 +213,7 @@ if [ -r "$OUT/drivers/android/binder/rust_binder.ko" ]; then
     [ -x "$OUT/scripts/sign-file" ] || make -C "$SOURCE" O="$OUT" ARCH=arm64 LLVM=1 scripts/sign-file
     [ -f "$OUT/certs/signing_key.x509" ] || "$OUT/certs/extract-cert" "$OUT/certs/signing_key.pem" "$OUT/certs/signing_key.x509"
     "$OUT/scripts/sign-file" sha512 "$OUT/certs/signing_key.pem" "$OUT/certs/signing_key.x509" "$OUT/drivers/android/binder/rust_binder.ko"
-    python3 -B "${GKI_SDK_TOOLS:-$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools}/kcfi-ko-gate.py" --ko "$OUT/drivers/android/binder/rust_binder.ko"
+    python3 -B "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}/kcfi-ko-gate.py" --ko "$OUT/drivers/android/binder/rust_binder.ko"
 fi
 
 if [ ${#SIGN_MODULES[@]} -gt 0 ]; then
@@ -227,7 +232,7 @@ if [ ${#GATE_DIRS[@]} -gt 0 ]; then
     if [ -r "$OUT/drivers/android/binder/rust_binder.ko" ]; then
         args+=(--replace "rust_binder.ko=$OUT/drivers/android/binder/rust_binder.ko")
     fi
-    python3 -B "${GKI_SDK_TOOLS:-$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools}/abi-gate.py" \
+    python3 -B "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}/abi-gate.py" \
         --our-symvers "$OUT/Module.symvers" \
         "${args[@]}" \
         --allow-unresolved-prefix mtk_pwrctl_slt_gpio_ \

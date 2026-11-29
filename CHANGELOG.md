@@ -1,3 +1,5 @@
+**English** | [简体中文](CHANGELOG.zh-CN.md)
+
 # Changelog
 
 ## `v0.1.0` (2026-11-29)

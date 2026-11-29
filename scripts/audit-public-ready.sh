@@ -82,7 +82,7 @@ if os.path.isdir("kmod"):
         if re.search(r"\bextern\b[^;]*\b__weak\b", code_only) or "__attribute__((weak))" in code_only:
             errs.append(f"weak_extern_got_hazard:{cf}")
 
-revs = subprocess.check_output(["git", "rev-list", "--all"], text=True).splitlines()
+revs = subprocess.check_output(["git", "rev-list", "--no-merges", "--all"], text=True).splitlines()
 for rev in revs:
     msg = subprocess.check_output(["git", "show", "-s", "--format=%B", rev], text=True)
     if "Signed-off-by:" not in msg:

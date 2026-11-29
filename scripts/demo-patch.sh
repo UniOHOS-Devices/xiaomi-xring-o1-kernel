@@ -9,6 +9,11 @@ set -euo pipefail
 unset PYTHONHOME PYTHONPATH
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${GKI_SDK_TOOLS:-}" ]; then
+    for _cand in "$ROOT/.gki-sdk/gki_porting_sdk/tools" "$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools" "$ROOT/../gki-sdk/gki_porting_sdk/tools"; do
+        if [ -f "$_cand/mkdtboimg.py" ]; then GKI_SDK_TOOLS="$_cand"; break; fi
+    done
+fi
 BASELINE_VER="6.18.21-os4.0.5.0"
 KEEP_TMP=0
 
@@ -56,7 +61,7 @@ with open(dst, 'w', encoding='utf-8') as f:
 PY
 
 dtc -q -@ -I dts -O dtb -o "$T/base-demo.dtb" "$T/base-demo.dts" 2>"$T/dtc.log"
-python3 "${GKI_SDK_TOOLS:-$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools}/fdtdiff.py" "$REF_DTB" "$T/base-demo.dtb" --max-diff 5 >"$T/diff.txt" 2>&1
+python3 "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}/fdtdiff.py" "$REF_DTB" "$T/base-demo.dtb" --max-diff 5 >"$T/diff.txt" 2>&1
 python3 - "$T/diff.txt" <<'PY'
 import sys
 txt = open(sys.argv[1], encoding='utf-8').read()

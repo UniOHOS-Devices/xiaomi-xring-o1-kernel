@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (C) 2024-2024, X-Ring technologies Inc., All rights reserved.
  */

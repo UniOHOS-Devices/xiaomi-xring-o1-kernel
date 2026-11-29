@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# SPDX-License-Identifier: MIT
 """把原厂模块的符号版本 CRC 改写为自编内核的 CRC（研究用）。
 
 背景：6.18 起使用 EXTENDED_MODVERSIONS，模块里的 `__version_ext_crcs`(u32) 与

@@ -27,5 +27,7 @@ jobs:
         env:
           GKI_SDK_TOOLS: ${{ github.workspace }}/.gki-sdk/gki_porting_sdk/tools
         run: |
+          bash -n scripts/*.sh
+          python3 -m py_compile tools/*.py
           bash scripts/verify.sh
           bash scripts/audit-public-ready.sh --check-history

@@ -23,6 +23,11 @@ unset PYTHONHOME PYTHONPATH
 export PYTHONDONTWRITEBYTECODE=1
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${GKI_SDK_TOOLS:-}" ]; then
+    for _cand in "$ROOT/.gki-sdk/gki_porting_sdk/tools" "$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools" "$ROOT/../gki-sdk/gki_porting_sdk/tools"; do
+        if [ -f "$_cand/mkdtboimg.py" ]; then GKI_SDK_TOOLS="$_cand"; break; fi
+    done
+fi
 KERNEL_SRC=""
 MOD_SRC=""
 OUT=""
@@ -262,7 +267,7 @@ for ko in "${BUILT_KOS[@]}"; do
 done
 
 echo "== 执行五重门禁验收 (vermagic + module_layout + .this_module=0x680 + GOT=0 + abi-gate)"
-python3 -B - "$ROOT/tools" "$WORK/out_kos" "$EXPECTED_VERMAGIC" "$EXPECTED_LAYOUT_CRC" <<'PY'
+python3 -B - "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}" "$WORK/out_kos" "$EXPECTED_VERMAGIC" "$EXPECTED_LAYOUT_CRC" <<'PY'
 import glob
 import os
 import sys
@@ -288,20 +293,20 @@ for p in kos:
     print('CHECK OK %-28s vermagic="%s" module_layout=%s' % (os.path.basename(p), vm, exp_layout))
 PY
 
-python3 -B "${GKI_SDK_TOOLS:-$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools}/kcfi-ko-gate.py" --dir "$WORK/out_kos" --json "$OUT/kcfi-ko-gate.json"
+python3 -B "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}/kcfi-ko-gate.py" --dir "$WORK/out_kos" --json "$OUT/kcfi-ko-gate.json"
 
 GATE_ARGS=(--our-symvers "$VMLINUX_SYMVERS" --modules "$WORK/out_kos" --expect-vermagic "$EXPECTED_VERMAGIC" --out "$OUT/abi-gate.md" --json "$OUT/abi-gate.json")
 for sym in "${ABS_EXTRA_SYMVERS[@]}"; do
     GATE_ARGS+=(--extra-symvers "$sym")
 done
-python3 -B "${GKI_SDK_TOOLS:-$ROOT/../../UniOHOS/gki-sdk/gki_porting_sdk/tools}/abi-gate.py" "${GATE_ARGS[@]}"
+python3 -B "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}/abi-gate.py" "${GATE_ARGS[@]}"
 
 for ko in "$WORK"/out_kos/*.ko; do
     cp "$ko" "$OUT/"
 done
 [ -r "$WORK/mod/Module.symvers" ] && cp "$WORK/mod/Module.symvers" "$OUT/Module.symvers"
 
-python3 -B - "$ROOT/tools" "$OUT" "$PROFILE" "$VMLINUX_SYMVERS" <<'PY'
+python3 -B - "${GKI_SDK_TOOLS:-$ROOT/.gki-sdk/gki_porting_sdk/tools}" "$OUT" "$PROFILE" "$VMLINUX_SYMVERS" <<'PY'
 import glob
 import hashlib
 import json
