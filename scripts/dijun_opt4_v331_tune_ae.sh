@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# dijun_opt4_v331_tune_ae.sh - Post-Wave 4.8 Topic 12 v3.3.1 Granular Runtime Tuner (Items A~E)
+# dijun_opt4_v331_tune_ae.sh - v3.3.1 Granular Runtime Tuner (Items A~E)
 #
 # Implements the 5 runtime tuning contracts paired with 6.18.32-hmos-opt4-v3.3.1-tune
 # (strictly preserving CONFIG_HZ=250, CONFIG_BLK_WBT_MQ=y, CONFIG_ZSMALLOC_CHAIN_SIZE=8):

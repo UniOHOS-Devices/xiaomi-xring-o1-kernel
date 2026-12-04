@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * dijun_hmos_vip_bridge.c - Post-Wave 4.8 Topic 12 v3.2 Companion Kernel Module
+ * dijun_hmos_vip_bridge.c - v3.2 Companion Kernel Module
  *
  * Bridges HarmonyOS native /dev/qos_sched_ctrl and /dev/sched_rtg_ctrl ioctls
  * directly to stock OS4.0.5.0 exported symbols:
@@ -345,5 +345,5 @@ module_exit(dijun_hmos_vip_bridge_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("uniohos-bsp");
-MODULE_DESCRIPTION("Post-Wave 4.8 HarmonyOS QoS/RTG to XRING OS4 VIP and HWC fence bridge");
+MODULE_DESCRIPTION("HarmonyOS QoS/RTG to XRING OS4 VIP and HWC fence bridge");
 MODULE_VERSION("1.0-opt4");

@@ -40,7 +40,7 @@ dtboimg: dtboimg-hmos
 dtboimg-hmos: overlays
 	@mkdir -p $(B)
 	@DT_ROOT="$${DIJUN_DT_DIR:-}"; \
-	for cand in "$$DT_ROOT" "$(ROOT)/.devicetree" "$(ROOT)/../../personal-public/xiaomi-dijun-devicetree" "$(ROOT)/../xiaomi-dijun-devicetree"; do \
+	for cand in "$$DT_ROOT" "$(ROOT)/.devicetree" "$(ROOT)/../xiaomi-dijun-devicetree"; do \
 	    if [ -n "$$cand" ] && [ -d "$$cand/dts-reconstructed/6.18.21-os4.0.5.0/dtbo" ]; then DT_ROOT="$$cand"; break; fi; \
 	done; \
 	test -d "$$DT_ROOT/dts-reconstructed/6.18.21-os4.0.5.0/dtbo" || { echo "ERROR: clone https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree to .devicetree or set DIJUN_DT_DIR" >&2; exit 1; }; \

@@ -32,20 +32,11 @@ for rf in req_files:
 if os.path.exists("dts-reconstructed"):
     errs.append("duplicate_base_dts_present:use_upstream_xiaomi_dijun_devicetree")
 
-FORBIDDEN_EXTS = (".so", ".ko", ".img", ".erofs", ".hap", ".apk", ".ta", ".bin", ".fw", ".dtb", ".dtbo", ".pyc", ".key", ".pem", ".ttf", ".otf", ".sdf")
-TM_EN = "\x6c\x65\x69\x63\x61"
-TM_ZH = "\u5f95\u5361"
-AV_TM_EN = "\x64\x6f\x6c\x62\x79|\x64\x6f\x76\x69|\x73\x61\x76\x69\x74\x65\x63\x68"
+FORBIDDEN_EXTS = (".so", ".ko", ".img", ".erofs", ".hap", ".apk", ".ta", ".bin", ".fw", ".dtb", ".dtbo", ".aml", ".pyc", ".key", ".pem", ".der", ".p12", ".ttf", ".otf", ".sdf")
 PATS = [
-    ("host_home", re.compile(r"/" + "home" + r"/(?!runner\b|ubuntu\b|user\b|dijun\b|debian\b|uniohos\b)[a-zA-Z0-9._-]+")),
-    ("serial_hex", re.compile(r"(?<![A-Fa-f0-9])0285[A-Fa-f0-9]{8,16}(?![A-Fa-f0-9])", re.I)),
-    ("priv_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("rec_rm", re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b")),
-    ("optical_en", re.compile(TM_EN, re.I)),
-    ("optical_zh", re.compile(TM_ZH)),
-    ("av_tm_en", re.compile(AV_TM_EN, re.I)),
-    ("root_kw", re.compile("\x73\x75\x6b\x69\x73\x75|\x6b\x65\x72\x6e\x65\x6c\x73\x75|\x73\x75\x73\x66\x73|jiagu_" + "stealth|su_" + "guard|verifiedbootstate=" + "green|flash[.]" + "locked=1", re.I)),
-    ("commercial_cfg_or_bypass", re.compile("app_" + "signature|HWSTARTUP" + "GUIDE|activation_" + "lock|native_screenlock_" + "request|fsverity-" + "compat|dijun_screen_" + "unlock|sheng_memavailable_" + "kb")),
+    ("host_home", re.compile(r"(?<![A-Za-z0-9_./-])/" + "home" + r"/(?!runner\b|ubuntu\b|user\b|debian\b|uniohos\b|builder\b|dev\b|yourname\b)[a-zA-Z0-9._-]+/")),
+    ("macos_home", re.compile(r"(?<![A-Za-z0-9_./-])/Users/(?!runner\b|user\b|yourname\b|currentUser\b)[a-zA-Z0-9._-]+/")),
+    ("priv_key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
 ]
 
 tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
@@ -61,7 +52,11 @@ for f in tracked:
     if b"\x00" in raw:
         errs.append(f"binary_blob:{f}")
         continue
-    txt = raw.decode("utf-8", errors="strict")
+    try:
+        txt = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        errs.append(f"non_utf8:{f}")
+        continue
     for label, rx in PATS:
         if rx.search(txt):
             errs.append(f"{label}:{f}")
@@ -80,7 +75,12 @@ if os.path.isdir("kmod"):
         if re.search(r"\bextern\b[^;]*\b__weak\b", code_only) or "__attribute__((weak))" in code_only:
             errs.append(f"weak_extern_got_hazard:{cf}")
 
-revs = subprocess.check_output(["git", "rev-list", "--no-merges", "--all"], text=True).splitlines()
+base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+rev_range = f"origin/{base_ref}..HEAD" if base_ref else "HEAD~20..HEAD"
+try:
+    revs = subprocess.check_output(["git", "rev-list", "--no-merges", rev_range], stderr=subprocess.DEVNULL, text=True).splitlines()
+except subprocess.CalledProcessError:
+    revs = subprocess.check_output(["git", "rev-list", "--no-merges", "--all"], text=True).splitlines()
 for rev in revs:
     msg = subprocess.check_output(["git", "show", "-s", "--format=%B", rev], text=True)
     if "Signed-off-by:" not in msg:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * dijun_rekernel_hmos.c - Post-Wave 4.8 Topic 12 v3.0 Companion Kernel Module
+ * dijun_rekernel_hmos.c - v3.0 Companion Kernel Module
  *
  * cgroup freezer / binder frozen-process 1ms wakeup radar:
  *   - Hooks GKI-exported android_vh_binder_proc_transaction (zero private binder
@@ -504,5 +504,5 @@ module_exit(dijun_rekernel_hmos_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("uniohos-bsp");
-MODULE_DESCRIPTION("Post-Wave 4.8 HarmonyOS cgroup freezer and binder 1ms wakeup radar");
+MODULE_DESCRIPTION("HarmonyOS cgroup freezer and binder 1ms wakeup radar");
 MODULE_VERSION("1.0-opt4");

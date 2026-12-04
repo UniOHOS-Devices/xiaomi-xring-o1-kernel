@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# hotload_os4_15mods_4groups.sh - Post-Wave 4.8 Topic 12 v3.2
+# hotload_os4_15mods_4groups.sh - v3.2
 # Strict 4-Group Topological Awakening & Reversible Hotload Script for the
 # 15+4 Stock OS4.0.5.0 XRING O1 Silicon Drivers (Zero Downgrade Overwrite).
 #

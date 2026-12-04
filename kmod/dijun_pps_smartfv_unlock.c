@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * dijun_pps_smartfv_unlock.c - Post-Wave 4.8 Companion Kernel Module for Xiaomi 15S Pro (dijun)
+ * dijun_pps_smartfv_unlock.c - Companion Kernel Module for Xiaomi 15S Pro (dijun)
  *
  * Strictly zero private-struct ABI dependencies! Uses ONLY verified exported symbols
  * from vendor-modules.symvers (mca_common, mca_protocol_pd_class, mca_event) + standard
@@ -197,5 +197,5 @@ module_exit(dijun_pps_smartfv_unlock_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("uniohos-bsp");
-MODULE_DESCRIPTION("Post-Wave 4.8 generic PD 3.0 PPS DIV_4 unlock & smart_fv=0 capacity release");
+MODULE_DESCRIPTION("generic PD 3.0 PPS DIV_4 unlock & smart_fv=0 capacity release");
 MODULE_VERSION("1.0-postw48");
